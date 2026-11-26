@@ -17,7 +17,7 @@ const KEYWORDS: { group: string; items: Keyword[] }[] = [
   },
   {
     group: 'Water',
-    items: ['유리·공기·물 광선 추적', '굴절 · 전반사', 'Beer–Lambert 흡수', 'GGX 광택', 'Fresnel 림'],
+    items: ['공기·물 광선 추적', '굴절 · 전반사', 'Beer–Lambert 흡수', 'GGX 광택', 'Fresnel 림'],
   },
   {
     group: 'Physics',
@@ -95,7 +95,7 @@ function VesselStage() {
       <div className="h-[min(78vh,720px)] min-h-[480px] overflow-hidden rounded-[40px] border border-white/50 bg-[#dcdcde] shadow-[inset_0_2px_10px_rgba(0,0,0,0.08),0_1px_0_rgba(255,255,255,0.6)] transition-colors dark:border-white/5 dark:bg-[#1d1d21] dark:shadow-[inset_0_2px_10px_rgba(0,0,0,0.5)]">
         <iframe
           ref={frame}
-          title="Aqua Vessel — WebGPU 유리 수족관 물놀이"
+          title="Aqua Vessel — WebGPU 물놀이"
           srcDoc={srcDoc}
           onLoad={() => frame.current?.contentWindow?.postMessage({ type: THEME_MESSAGE, theme }, '*')}
           className="block h-full w-full border-0"

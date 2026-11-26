@@ -4,7 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <title>Aqua Vessel</title>
-<meta name="description" content="두꺼운 유리 수조 속 물을 떠서 들고 흔들다 떨어뜨리는 물놀이. 네이티브 WebGPU·WGSL 로 굴절·커스틱·흡수를 그리고 GPU 파동 시뮬레이션으로 물결을 만듭니다." />
+<meta name="description" content="보이지 않는 수족관에 갇힌 물을 떠서 들고 흔들다 떨어뜨리는 물놀이. 네이티브 WebGPU·WGSL 로 굴절·커스틱·흡수를 그리고 GPU 파동 시뮬레이션으로 물결을 만듭니다." />
 <!-- 파비콘 요청도 네트워크 요청이므로 비워 둡니다 -->
 <link rel="icon" href="data:," />
 <style>
@@ -136,7 +136,7 @@
 </head>
 <body>
 <div id="app">
-  <canvas id="view" tabindex="0" aria-label="유리 수조 3D 장면. 물속을 눌러 물을 뜨고, 끌어 올려 들고, 놓아 떨어뜨립니다. 오른쪽 버튼이나 두 손가락으로 끌면 시점이 돕니다."></canvas>
+  <canvas id="view" tabindex="0" aria-label="물 덩어리 3D 장면. 물속을 눌러 물을 뜨고, 끌어 올려 들고, 놓아 떨어뜨립니다. 오른쪽 버튼이나 두 손가락으로 끌면 시점이 돕니다."></canvas>
 
   <aside class="panel" id="panel" aria-label="조절 패널">
     <div class="panel-head">
@@ -192,13 +192,13 @@
 
 <script type="module">
 /* ════════════════════════════════════════════════════════════════════════════
- * Aqua Vessel — 유리 수조 물놀이
+ * Aqua Vessel — 보이지 않는 수족관 물놀이
  *
  * 이 파일 한 장이 전부입니다. 외부 스크립트·폰트·이미지·네트워크 요청이 없습니다.
  *   물결: GPU compute 로 수면 높이장 파동 방정식 (241×141, 300Hz)
  *   물방울: 자바스크립트 240Hz. 중심 + 2차 변형 텐서 + 3차 눈물 모드
  *   렌더: 커스틱 → 바닥 → 물방울 → 수조(레이 트레이싱) → 톤매핑
- *   단위: 1 = 20cm. 수족관 안쪽 가로 48cm · 깊이 28cm · 높이 32cm, 유리 두께 2cm
+ *   단위: 1 = 20cm. 보이지 않는 수족관(가로 48cm · 깊이 28cm)에 물이 19cm 갇혀 있습니다
  * ════════════════════════════════════════════════════════════════════════════ */
 
 /* ── 테마 ─────────────────────────────────────────────────────────────────── */
@@ -249,20 +249,21 @@ function mat4mul(a, b) {
 
 const HX = 1.2;          // 안쪽 반폭 x (가로 48cm)
 const HZ = 0.7;          // 안쪽 반폭 z (깊이 28cm)
-const WALL = 0.1;        // 유리 두께 2cm
+const WALL = 0.02;       // 보이지 않는 벽 (충돌용 두께만)
 const HXO = HX + WALL, HZO = HZ + WALL;
-const YB = -0.15;        // 바깥 바닥 = 스튜디오 바닥 (바닥 유리 3cm)
-const YF = 0.0;          // 안쪽 바닥
-const YT = 1.6;          // 테두리 위
+const YB = 0.0;          // 스튜디오 바닥 — 물이 바로 위에 놓입니다
+const YF = 0.0;          // 물 바닥
+const YT = 1.6;          // 보이지 않는 벽의 높이 (물방울이 넘나드는 경계)
 const AREA = 4 * HX * HZ;
 const LEVEL0 = 0.95;
+const PTOP = LEVEL0 + 0.45;   // 물을 그릴 상자의 윗면 (물결이 가장 높이 솟아도 그 아래)
 const V0 = AREA * LEVEL0;
 const DX = 0.01;                          // 수면 격자 간격 (2mm)
 const NX = Math.round((2 * HX) / DX) + 1; // 241
 const NZ = Math.round((2 * HZ) / DX) + 1; // 141
 const inRect = (x, z, m = 0) => Math.abs(x) < HX - m && Math.abs(z) < HZ - m;
 // 커스틱 텍스처가 덮는 바닥 영역 (바깥 상자보다 조금 넓게)
-const CX = HXO * 1.02, CZ = HZO * 1.02;
+const CX = HX * 1.06, CZ = HZ * 1.06;
 // WGSL 에 끼워 넣을 실수 표기
 const wf = (x) => Number(x).toFixed(5);
 const SIM_DT = 1 / 300;  // 물결 스텝
@@ -649,8 +650,6 @@ struct Drop { pos: vec4f, sA: vec4f, sB: vec4f, ax: vec4f, vel: vec4f };
 // 치수는 자바스크립트와 같은 값을 끼워 넣습니다
 const HX = ${wf(HX)};
 const HZ = ${wf(HZ)};
-const HXO = ${wf(HXO)};
-const HZO = ${wf(HZO)};
 const YB = ${wf(YB)};
 const YF = ${wf(YF)};
 const YT = ${wf(YT)};
@@ -659,11 +658,10 @@ const NXF = ${wf(NX)};
 const NZF = ${wf(NZ)};
 const CX = ${wf(CX)};
 const CZ = ${wf(CZ)};
-const BO0 = vec3f(-HXO, YB, -HZO);   // 바깥 상자 (유리 바깥면)
-const BO1 = vec3f(HXO, YT, HZO);
-const BI0 = vec3f(-HX, YF, -HZ);     // 안쪽 공간 (위가 열림)
-const BI1 = vec3f(HX, YT, HZ);
-const GLASS_ABS = vec3f(0.10, 0.035, 0.07);
+const PTOP = ${wf(PTOP)};
+// 물을 담은 보이지 않는 상자. 그리는 범위는 물결이 닿을 수 있는 높이까지입니다
+const BI0 = vec3f(-HX, YF, -HZ);
+const BI1 = vec3f(HX, PTOP, HZ);
 
 struct VOut {
   @builtin(position) clip: vec4f,
@@ -799,27 +797,21 @@ fn innerFloor(p: vec3f) -> vec3f {
   // 옆 유리로도 해빛이 들어오므로 바닥은 늘 어느 정도 밝고, 수면이 모은 커스틱이 그 위에 일렁입니다
   let c = caustic(p.xz);
   let lit = vec3f(0.42) + F.sunCol.rgb * F.sun.w * sunT * (0.55 + 0.45 * c) * max(L.y, 0.3) * 1.1;
-  return F.floorCol.rgb * vec3f(0.92, 0.97, 0.96) * lit;
+  return F.floorCol.rgb * lit;
 }
 
 // 스튜디오 바닥: 해 쪽으로 광선을 쏘아 유리·물·물방울을 얼마나 지나는지로 그림자와 커스틱을 정합니다
 fn floorLight(p: vec3f) -> vec3f {
   let L = F.sun.xyz;
   var tr = vec3f(1.0);
-  let lenO = boxSeg(p, L, BO0, BO1);
-  if (lenO > 0.0) {
-    let lenI = boxSeg(p, L, BI0, BI1);
-    let lenW = boxSeg(p, L, BI0, vec3f(HX, F.params.x, HZ));
-    let glass = max(lenO - lenI, 0.0);
-    tr = vec3f(0.86) * exp(-GLASS_ABS * glass * 4.0) * exp(-F.waterAbs.rgb * lenW);
-    if (lenW > 0.0) {
-      let t = (F.params.x * 0.5 - p.y) / L.y;
-      let q = p + L * t;
-      if (inRect(q.xz, 0.0)) { tr *= mix(1.0, caustic(q.xz), 0.85); }
-      else { tr *= 0.6; }
-    }
-    // 두꺼운 벽을 비스듬히 지나는 빛은 꺾여 나가 어두운 테두리가 생깁니다
-    tr *= 1.0 - smoothstep(0.25, 0.6, glass) * 0.6;
+  // 물 덩어리를 지난 빛: 지난 길이만큼 청록으로 흡수되고, 수면이 모은 커스틱이 일렁입니다
+  let lenW = boxSeg(p, L, BI0, vec3f(HX, F.params.x, HZ));
+  if (lenW > 0.0) {
+    tr = vec3f(0.95) * exp(-F.waterAbs.rgb * lenW);
+    let t = (F.params.x * 0.5 - p.y) / L.y;
+    let q = p + L * t;
+    if (inRect(q.xz, 0.0)) { tr *= mix(1.0, caustic(q.xz), 0.85); }
+    else { tr *= 0.75; }
   }
   for (var k = 0u; k < 6u; k++) {
     let b = drops[k];
@@ -839,10 +831,10 @@ fn floorLight(p: vec3f) -> vec3f {
 
 fn studioFloor(p: vec3f, uv: vec2f) -> vec3f {
   let r = length(p.xz);
-  // 수족관 바닥 둘레의 접촉 그늘
-  let e = max(abs(p.xz) - vec2f(HXO, HZO), vec2f(0.0));
-  let outside = select(0.0, 1.0, abs(p.x) > HXO || abs(p.z) > HZO);
-  let ao = 1.0 - 0.32 * exp(-dot(e, e) / 0.012) * outside;
+  // 물 덩어리 둘레의 옅은 접촉 그늘
+  let e = max(abs(p.xz) - vec2f(HX, HZ), vec2f(0.0));
+  let outside = select(0.0, 1.0, abs(p.x) > HX || abs(p.z) > HZ);
+  let ao = 1.0 - 0.12 * exp(-dot(e, e) / 0.01) * outside;
   let lit = 0.55 + 0.45 * F.sunCol.rgb * F.sun.w * floorLight(p) * smoothstep(0.0, 0.25, F.sun.y);
   let col = F.floorCol.rgb * lit * ao;
   return mix(col, bgColor(uv), smoothstep(3.5, 9.0, r));
@@ -1021,69 +1013,36 @@ fn waterScatter(len: f32) -> vec3f {
   return F.waterScat.rgb * (0.35 + 0.65 * F.sunCol.rgb * F.sun.w) * s * 0.55;
 }
 
+// 보이지 않는 수족관: 유리 없이 물 덩어리만 그립니다. 옆면·아랫면은 공기와 물의 경계, 윗면은 수면입니다
 fn traceTank(ro: vec3f, rd: vec3f) -> vec3f {
   var d = rd;
   var col = vec3f(0.0);
   var thr = vec3f(1.0);
   let L = F.sun.xyz;
   let sunC = F.sunCol.rgb * F.sun.w;
-  // 바깥 상자(유리 바깥면). 윗면 가운데는 열린 입구입니다
-  let ob = boxHit(ro, d, BO0, BO1);
+  let ob = boxHit(ro, d, BI0, BI1);
   if (ob.tn <= 0.0 || ob.tn >= ob.tf) { return behind(ro, d); }
   var p = ro + d * ob.tn;
-  var med = 2;   // 0 안쪽 공기, 1 물, 2 유리
-  if (ob.nn.y > 0.5 && inRect(p.xz, 0.0)) {
-    med = 0;
-  } else {
+  var med = 0;   // 0 공기(상자 안 수면 위), 1 물
+  if (ob.nn.y < 0.5 && p.y < surfY(p.xz)) {
+    // 옆면으로 물에 바로 들어감: 반사 + 굴절
     let n = ob.nn;
-    let f = schlick(-dot(d, n), 0.04);
-    col += thr * f * env(reflect(d, n)) + thr * sunC * ggx(n, -d, L, 0.02) * f * 2.0;
+    let f = schlick(-dot(d, n), 0.02);
+    col += thr * f * env(reflect(d, n)) + thr * sunC * ggx(n, -d, L, 0.03) * f * 2.5;
     thr *= 1.0 - f;
-    d = refract(d, n, 1.0 / 1.5);
+    d = refract(d, n, 1.0 / 1.33);
+    med = 1;
   }
   for (var ev = 0; ev < 8; ev++) {
     p += d * 1e-4;
-    if (med == 2) {
-      // 유리 속: 안쪽 공간으로 들어가거나 바깥면으로 나갑니다
-      var tB = 1e9;
-      var kind = 0;
-      var nK = vec3f(0.0);
-      let cb = boxHit(p, d, BI0, BI1);
-      if (cb.tn > 1e-4 && cb.tn < cb.tf && cb.nn.y < 0.5) { tB = cb.tn; kind = 1; nK = cb.nn; }
-      let ob2 = boxHit(p, d, BO0, BO1);
-      if (ob2.tf > 1e-4 && ob2.tf < tB) { tB = ob2.tf; kind = 2; nK = ob2.nf; }
-      if (kind == 0) { break; }
-      thr *= exp(-GLASS_ABS * tB);
-      p += d * tB;
-      if (kind == 2) {
-        if (nK.y < -0.5) {
-          // 바닥 유리 아래 스튜디오 바닥: 벽 밑이면 이미 그린 바닥을, 안쪽이면 수조 바닥 밝기를 씁니다
-          if (!inRect(p.xz, 0.0)) {
-            let s = sampleScene(p);
-            if (s.x >= 0.0) { return col + thr * s.rgb; }
-          }
-          return col + thr * innerFloor(p);
-        }
-        let r = refract(d, -nK, 1.5);
-        if (dot(r, r) < 1e-6) { d = reflect(d, -nK); continue; }
-        return col + thr * behind(p, r);
-      }
-      let water = p.y < surfY(p.xz);
-      let r = refract(d, nK, select(1.5, 1.5 / 1.33, water));
-      if (dot(r, r) < 1e-6) { d = reflect(d, nK); continue; }
-      d = r;
-      med = select(0, 1, water);
-      continue;
-    }
     let cb = boxHit(p, d, BI0, BI1);
     let nK = cb.nf;
     if (med == 0) {
+      // 상자 안 수면 위 공기: 수면을 만나지 않으면 그대로 빠져나갑니다
       var tB = cb.tf;
-      var kind = 1;
-      if (nK.y > 0.5) { kind = 2; }   // 열린 위로 나감
+      var kind = 2;
       let ts = marchSurf(p, d, min(tB, 8.0), false);
       if (ts > 0.0 && ts < tB) { tB = ts; kind = 3; }
-      // 수조 안 공중의 물방울은 이미 그려 둔 화면에서 읽습니다
       let tb = hitBodies(p, d, tB);
       if (tb > 0.0) {
         let s = sampleScene(p + d * tb);
@@ -1091,13 +1050,6 @@ fn traceTank(ro: vec3f, rd: vec3f) -> vec3f {
       }
       p += d * tB;
       if (kind == 2) { return col + thr * behind(p, d); }
-      if (kind == 1) {
-        let r = refract(d, -nK, 1.0 / 1.5);
-        if (dot(r, r) < 1e-6) { d = reflect(d, -nK); continue; }
-        d = r;
-        med = 2;
-        continue;
-      }
       // 위에서 수면에 닿음: 반사 + 굴절
       let N = surfN(p.xz);
       let f = schlick(-dot(d, N), 0.02);
@@ -1119,11 +1071,11 @@ fn traceTank(ro: vec3f, rd: vec3f) -> vec3f {
     p += d * tB;
     if (kind == 2) { return col + thr * innerFloor(p); }
     if (kind == 1) {
-      let r = refract(d, -nK, 1.33 / 1.5);
+      // 옆면으로 공기에 나감 — 비스듬하면 전반사로 되돌아옵니다
+      let r = refract(d, -nK, 1.33);
       if (dot(r, r) < 1e-6) { d = reflect(d, -nK); continue; }
-      d = r;
-      med = 2;
-      continue;
+      thr *= 1.0 - schlick(dot(r, nK), 0.02);
+      return col + thr * behind(p, r);
     }
     // 아래에서 수면: 넘으면 전반사
     let N = -surfN(p.xz);
@@ -1167,9 +1119,9 @@ function buildSphere(SL = 40, ST = 28) {
   return { data: new Float32Array(v), index: new Uint32Array(idx) };
 }
 
-// 수조 대역 메시: 바깥 상자의 네 옆면 + 윗면. 이 면에서 광선 추적을 시작합니다 (바깥에서 보아 반시계)
+// 물 덩어리 대역 메시: 상자의 네 옆면 + 윗면. 이 면에서 광선 추적을 시작합니다 (바깥에서 보아 반시계)
 function buildTankProxy() {
-  const x = HXO * 1.003, z = HZO * 1.003, y0 = YB, y1 = YT + 0.004;
+  const x = HX * 1.003, z = HZ * 1.003, y0 = YF, y1 = PTOP + 0.004;
   const faces = [
     [[-x, y0, z], [x, y0, z], [x, y1, z], [-x, y1, z]],       // 앞 +z
     [[x, y0, -z], [-x, y0, -z], [-x, y1, -z], [x, y1, -z]],   // 뒤 −z
