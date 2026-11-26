@@ -195,10 +195,10 @@
  * Aqua Vessel — 유리 수조 물놀이
  *
  * 이 파일 한 장이 전부입니다. 외부 스크립트·폰트·이미지·네트워크 요청이 없습니다.
- *   물결: GPU compute 로 수면 높이장 파동 방정식 (192², 300Hz)
+ *   물결: GPU compute 로 수면 높이장 파동 방정식 (241×141, 300Hz)
  *   물방울: 자바스크립트 240Hz. 중심 + 2차 변형 텐서 + 3차 눈물 모드
  *   렌더: 커스틱 → 바닥 → 물방울 → 수조(레이 트레이싱) → 톤매핑
- *   단위: 1 = 20cm. 수조 안지름 40cm, 높이 37cm
+ *   단위: 1 = 20cm. 수족관 안쪽 가로 48cm · 깊이 28cm · 높이 32cm, 유리 두께 2cm
  * ════════════════════════════════════════════════════════════════════════════ */
 
 /* ── 테마 ─────────────────────────────────────────────────────────────────── */
@@ -247,15 +247,24 @@ function mat4mul(a, b) {
 
 /* ── 장면 치수 (셰이더와 같은 값) ─────────────────────────────────────────── */
 
-const RI = 1.0;          // 안쪽 반지름
-const RO = 1.12;         // 바깥 반지름 (유리 두께 2.4cm)
-const YB = -0.15;        // 바깥 바닥 = 스튜디오 바닥
+const HX = 1.2;          // 안쪽 반폭 x (가로 48cm)
+const HZ = 0.7;          // 안쪽 반폭 z (깊이 28cm)
+const WALL = 0.1;        // 유리 두께 2cm
+const HXO = HX + WALL, HZO = HZ + WALL;
+const YB = -0.15;        // 바깥 바닥 = 스튜디오 바닥 (바닥 유리 3cm)
 const YF = 0.0;          // 안쪽 바닥
-const YT = 1.85;         // 테두리 위
-const AREA = Math.PI * RI * RI;
-const LEVEL0 = 1.05;
+const YT = 1.6;          // 테두리 위
+const AREA = 4 * HX * HZ;
+const LEVEL0 = 0.95;
 const V0 = AREA * LEVEL0;
-const NGRID = 192;       // 수면 격자
+const DX = 0.01;                          // 수면 격자 간격 (2mm)
+const NX = Math.round((2 * HX) / DX) + 1; // 241
+const NZ = Math.round((2 * HZ) / DX) + 1; // 141
+const inRect = (x, z, m = 0) => Math.abs(x) < HX - m && Math.abs(z) < HZ - m;
+// 커스틱 텍스처가 덮는 바닥 영역 (바깥 상자보다 조금 넓게)
+const CX = HXO * 1.02, CZ = HZO * 1.02;
+// WGSL 에 끼워 넣을 실수 표기
+const wf = (x) => Number(x).toFixed(5);
 const SIM_DT = 1 / 300;  // 물결 스텝
 const H = 1 / 240;       // 물방울 스텝
 const NB = 6;            // 물방울 몸체 수
@@ -376,8 +385,9 @@ function splashIntoWater(b) {
   const r = radiusOf(b.V);
   const speed = len(b.v);
   const x = b.p[0], z = b.p[2];
-  impulse(x, z, Math.max(r * 1.3, 0.05), -clamp((0.6 + speed * 0.35) * (r / 0.2) * 1.5, 0.2, 2.8));
-  impulse(x, z, Math.max(r * 2.6, 0.1), -clamp(speed * (r / 0.2) * 0.5, 0, 1.2));
+  // 높이장 제한(±0.35)에 닿으면 잘린 만큼 물이 사라지므로, 가장 큰 물방울도 그 안에서 패이도록 세기를 묶어 둡니다
+  impulse(x, z, Math.max(r * 1.3, 0.05), -clamp((0.6 + speed * 0.35) * (r / 0.2) * 0.75, 0.15, 1.4));
+  impulse(x, z, Math.max(r * 2.6, 0.1), -clamp(speed * (r / 0.2) * 0.25, 0, 0.6));
   const n = Math.round(clamp(speed * r * 55 + r * 40, 2, 40));
   const sprayV = b.V * 0.2;
   for (let k = 0; k < n; k++) {
@@ -408,16 +418,20 @@ function splatOnFloor(b) {
 
 // 유리 벽·테두리와 부딪힘. 반지름 r 인 공을 밀어내고 법선 방향 속도를 튕깁니다. 부딪힌 법선을 돌려줍니다.
 function collideGlass(p, v, r, e) {
-  const rr = Math.hypot(p[0], p[2]) || 1e-6;
-  const rx = p[0] / rr, rz = p[2] / rr;
+  const ax = Math.abs(p[0]), az = Math.abs(p[2]);
+  const sx = Math.sign(p[0]) || 1, sz = Math.sign(p[2]) || 1;
   let n = null;
   if (p[1] < YT) {
-    if (rr < RI) {
-      if (rr > RI - r) { const k = RI - r; p[0] = rx * k; p[2] = rz * k; n = [-rx, 0, -rz]; }
-    } else if (rr < RO + r) {
-      const k = RO + r; p[0] = rx * k; p[2] = rz * k; n = [rx, 0, rz];
+    if (ax < HX && az < HZ) {
+      // 안쪽: 네 벽에서 밀어냄 (모서리면 두 벽 모두)
+      if (ax > HX - r) { p[0] = sx * (HX - r); n = [-sx, 0, 0]; }
+      if (az > HZ - r) { p[2] = sz * (HZ - r); n = n ? norm(add(n, [0, 0, -sz])) : [0, 0, -sz]; }
+    } else if (ax < HXO + r && az < HZO + r) {
+      // 바깥(또는 유리 속): 가장 얕게 파고든 쪽으로 밀어냄
+      if (HXO + r - ax < HZO + r - az) { p[0] = sx * (HXO + r); n = [sx, 0, 0]; }
+      else { p[2] = sz * (HZO + r); n = [0, 0, sz]; }
     }
-  } else if (p[1] < YT + r && rr > RI - r * 0.2 && rr < RO + r * 0.2) {
+  } else if (p[1] < YT + r && ax < HXO + r * 0.2 && az < HZO + r * 0.2 && !inRect(p[0], p[2], r * 0.2)) {
     p[1] = YT + r; n = [0, 1, 0];
   }
   if (n) {
@@ -434,9 +448,8 @@ let hold = null;   // { body, target:[x,y,z], planeP, planeN, lastT, lastTime }
 
 function beadTarget(b, T) {
   const r = radiusOf(b.V);
-  let x = T[0], z = T[2];
-  const rr = Math.hypot(x, z), lim = RI - r - 0.02;
-  if (rr > lim) { x *= lim / rr; z *= lim / rr; }
+  const x = clamp(T[0], -(HX - r - 0.02), HX - r - 0.02);
+  const z = clamp(T[2], -(HZ - r - 0.02), HZ - r - 0.02);
   return [x, level + r * 0.3, z];
 }
 
@@ -467,7 +480,7 @@ function stepBodies(h) {
       for (let a = 0; a < 3; a++) { b.v[a] = (b.v[a] + g[a] * h) * dr; b.p[a] += b.v[a] * h; }
       const r = radiusOf(b.V);
       const rr = Math.hypot(b.p[0], b.p[2]);
-      if (rr < RI - r * 0.4 && b.p[1] - r < level && b.p[1] < YT) { splashIntoWater(b); continue; }
+      if (inRect(b.p[0], b.p[2], r * 0.4) && b.p[1] - r < level && b.p[1] < YT) { splashIntoWater(b); continue; }
       const hit = collideGlass(b.p, b.v, r, 0.25);
       if (hit && hit.vn < -0.3) {
         kickModes(b, hit.n, -hit.vn * 1.2);
@@ -481,7 +494,7 @@ function stepBodies(h) {
           b.V -= part;
         }
       }
-      if (b.p[1] - r < YB && rr > RO) { splatOnFloor(b); continue; }
+      if (b.p[1] - r < YB && (Math.abs(b.p[0]) > HXO || Math.abs(b.p[2]) > HZO)) { splatOnFloor(b); continue; }
       if (rr > 8 || b.p[1] > 8) { pending += b.V; b.V = 0; b.state = 'none'; continue; }
     } else if (b.state === 'merge') {
       b.mergeT += h;
@@ -502,7 +515,7 @@ function stepSpray(h) {
     s.v[1] -= g * h;
     s.p[0] += s.v[0] * h; s.p[1] += s.v[1] * h; s.p[2] += s.v[2] * h;
     const rr = Math.hypot(s.p[0], s.p[2]);
-    if (rr < RI - s.r && s.p[1] < level && s.p[1] < YT) {
+    if (inRect(s.p[0], s.p[2], s.r) && s.p[1] < level && s.p[1] < YT) {
       // 수면에 떨어져 다시 합쳐짐
       tankV += s.V; s.alive = false;
       impulse(s.p[0], s.p[2], 0.04, -clamp(Math.abs(s.v[1]) * (s.r / 0.02) * 0.6, 0.05, 1.2));
@@ -529,9 +542,10 @@ function step(h) {
 
 const WGSL_SIM = /* wgsl */ `
 struct SimP {
-  n: u32, count: u32, meanDv: f32, p1: u32,   // meanDv: 충격 합을 0 으로 맞추는 값 (원 안 칸 평균)
+  nx: u32, count: u32, meanDv: f32, nz: u32,   // meanDv: 충격 합을 0 으로 맞추는 값 (칸 평균)
   dt: f32, c2: f32, sigma: f32, nu: f32,
   damp: f32, invdx2: f32, dx: f32, relax: f32,
+  hx: f32, hz: f32, p2: f32, p3: f32,
 };
 @group(0) @binding(0) var<uniform> P: SimP;
 @group(0) @binding(1) var<storage, read_write> Hs: array<f32>;
@@ -541,14 +555,9 @@ struct SimP {
 @group(0) @binding(5) var<uniform> IMP: array<vec4f, 64>;
 @group(0) @binding(6) var HT: texture_storage_2d<rgba16float, write>;
 
-fn inside(i: i32, j: i32) -> bool {
-  let n = i32(P.n);
-  if (i < 0 || j < 0 || i >= n || j >= n) { return false; }
-  let x = -1.0 + f32(i) * P.dx;
-  let z = -1.0 + f32(j) * P.dx;
-  return x * x + z * z <= 1.0;
-}
-fn id(i: i32, j: i32) -> u32 { return u32(j) * P.n + u32(i); }
+// 수족관 바닥면 직사각형 전체가 물입니다
+fn inside(i: i32, j: i32) -> bool { return i >= 0 && j >= 0 && i < i32(P.nx) && j < i32(P.nz); }
+fn id(i: i32, j: i32) -> u32 { return u32(j) * P.nx + u32(i); }
 
 // 벽 밖 이웃은 자기 값으로 (반사 경계 — 물이 벽을 넘지 않고 총량이 보존됩니다)
 fn hN(i: i32, j: i32, c: f32) -> f32 { if (inside(i, j)) { return Hs[id(i, j)]; } return c; }
@@ -559,8 +568,8 @@ fn lN(i: i32, j: i32, c: f32) -> f32 { if (inside(i, j)) { return LH[id(i, j)]; 
 fn csImpulse(@builtin(global_invocation_id) g: vec3u) {
   let i = i32(g.x); let j = i32(g.y);
   if (!inside(i, j)) { return; }
-  let x = -1.0 + f32(i) * P.dx;
-  let z = -1.0 + f32(j) * P.dx;
+  let x = -P.hx + f32(i) * P.dx;
+  let z = -P.hz + f32(j) * P.dx;
   var dv = 0.0;
   for (var k = 0u; k < P.count; k++) {
     let a = IMP[k * 2u];
@@ -596,23 +605,18 @@ fn csStep(@builtin(global_invocation_id) g: vec3u) {
   let acc = P.c2 * l - P.sigma * bih + P.nu * LV[c];
   let v = (Vs[c] + acc * P.dt) * P.damp;
   Vs[c] = v;
-  Hs[c] = clamp((Hs[c] + v * P.dt) * P.relax, -0.2, 0.2);
+  Hs[c] = clamp((Hs[c] + v * P.dt) * P.relax, -0.35, 0.35);   // 안전장치 — 평소에는 닿지 않습니다
 }
 
 // 그리기용: 높이와 기울기를 텍스처 한 장에 담아 하드웨어 보간으로 한 번에 읽게 합니다
 @compute @workgroup_size(8, 8)
 fn csPack(@builtin(global_invocation_id) g: vec3u) {
   let i = i32(g.x); let j = i32(g.y);
-  let n = i32(P.n);
-  if (i >= n || j >= n) { return; }
-  var out = vec4f(0.0);
-  if (inside(i, j)) {
-    let h = Hs[id(i, j)];
-    let gx = (hN(i + 1, j, h) - hN(i - 1, j, h)) / (2.0 * P.dx);
-    let gz = (hN(i, j + 1, h) - hN(i, j - 1, h)) / (2.0 * P.dx);
-    out = vec4f(h, gx, gz, 0.0);
-  }
-  textureStore(HT, vec2i(i, j), out);
+  if (!inside(i, j)) { return; }
+  let h = Hs[id(i, j)];
+  let gx = (hN(i + 1, j, h) - hN(i - 1, j, h)) / (2.0 * P.dx);
+  let gz = (hN(i, j + 1, h) - hN(i, j - 1, h)) / (2.0 * P.dx);
+  textureStore(HT, vec2i(i, j), vec4f(h, gx, gz, 0.0));
 }
 `;
 
@@ -642,11 +646,23 @@ struct Drop { pos: vec4f, sA: vec4f, sB: vec4f, ax: vec4f, vel: vec4f };
 @group(1) @binding(0) var hTex: texture_2d<f32>;   // r 높이, g ∂h/∂x, b ∂h/∂z
 @group(1) @binding(1) var<storage, read> drops: array<Drop>;
 
-const RI = 1.0;
-const RO = 1.12;
-const YB = -0.15;
-const YF = 0.0;
-const YT = 1.85;
+// 치수는 자바스크립트와 같은 값을 끼워 넣습니다
+const HX = ${wf(HX)};
+const HZ = ${wf(HZ)};
+const HXO = ${wf(HXO)};
+const HZO = ${wf(HZO)};
+const YB = ${wf(YB)};
+const YF = ${wf(YF)};
+const YT = ${wf(YT)};
+const DX = ${wf(DX)};
+const NXF = ${wf(NX)};
+const NZF = ${wf(NZ)};
+const CX = ${wf(CX)};
+const CZ = ${wf(CZ)};
+const BO0 = vec3f(-HXO, YB, -HZO);   // 바깥 상자 (유리 바깥면)
+const BO1 = vec3f(HXO, YT, HZO);
+const BI0 = vec3f(-HX, YF, -HZ);     // 안쪽 공간 (위가 열림)
+const BI1 = vec3f(HX, YT, HZ);
 const GLASS_ABS = vec3f(0.10, 0.035, 0.07);
 
 struct VOut {
@@ -698,42 +714,34 @@ fn ggx(n: vec3f, v: vec3f, l: vec3f, rough: f32) -> f32 {
 }
 fn schlick(c: f32, f0: f32) -> f32 { return f0 + (1.0 - f0) * pow(1.0 - clamp(c, 0.0, 1.0), 5.0); }
 
-fn cylHit(p: vec3f, d: vec3f, R: f32) -> vec2f {
-  let a = d.x * d.x + d.z * d.z;
-  let b = p.x * d.x + p.z * d.z;
-  let c = p.x * p.x + p.z * p.z - R * R;
-  if (a < 1e-8) {
-    if (c < 0.0) { return vec2f(-1e9, 1e9); }
-    return vec2f(1e9, -1e9);
-  }
-  let disc = b * b - a * c;
-  if (disc < 0.0) { return vec2f(1e9, -1e9); }
-  let s = sqrt(disc);
-  return vec2f((-b - s) / a, (-b + s) / a);
+// 상자와 광선 (slab). tn·tf 는 들어가고 나가는 거리, nn·nf 는 그 면의 바깥 법선
+struct BoxHit { tn: f32, tf: f32, nn: vec3f, nf: vec3f };
+fn boxHit(p: vec3f, d: vec3f, b0: vec3f, b1: vec3f) -> BoxHit {
+  let s = select(vec3f(1.0), vec3f(-1.0), d < vec3f(0.0));
+  let dd = s * max(abs(d), vec3f(1e-7));
+  let t0 = (b0 - p) / dd;
+  let t1 = (b1 - p) / dd;
+  let tmn = min(t0, t1);
+  let tmx = max(t0, t1);
+  var h: BoxHit;
+  h.tn = max(max(tmn.x, tmn.y), tmn.z);
+  h.tf = min(min(tmx.x, tmx.y), tmx.z);
+  if (h.tn == tmn.x) { h.nn = vec3f(-s.x, 0.0, 0.0); } else if (h.tn == tmn.y) { h.nn = vec3f(0.0, -s.y, 0.0); } else { h.nn = vec3f(0.0, 0.0, -s.z); }
+  if (h.tf == tmx.x) { h.nf = vec3f(s.x, 0.0, 0.0); } else if (h.tf == tmx.y) { h.nf = vec3f(0.0, s.y, 0.0); } else { h.nf = vec3f(0.0, 0.0, s.z); }
+  return h;
 }
-// p 에서 d 로 나아갈 때 반지름 R, 높이 [y0, y1] 원기둥 안을 지나는 길이
-fn cylSeg(p: vec3f, d: vec3f, R: f32, y0: f32, y1: f32) -> f32 {
-  let c = cylHit(p, d, R);
-  var ta = max(c.x, 0.0);
-  var tb = c.y;
-  if (tb <= ta) { return 0.0; }
-  if (abs(d.y) > 1e-5) {
-    let t0 = (y0 - p.y) / d.y;
-    let t1 = (y1 - p.y) / d.y;
-    ta = max(ta, min(t0, t1));
-    tb = min(tb, max(t0, t1));
-  } else if (p.y < y0 || p.y > y1) { return 0.0; }
-  return max(tb - ta, 0.0);
+// p 에서 d 로 나아갈 때 상자 안을 지나는 길이
+fn boxSeg(p: vec3f, d: vec3f, b0: vec3f, b1: vec3f) -> f32 {
+  let h = boxHit(p, d, b0, b1);
+  return max(h.tf - max(h.tn, 0.0), 0.0);
 }
+fn inRect(xz: vec2f, m: f32) -> bool { return abs(xz.x) < HX - m && abs(xz.y) < HZ - m; }
 
 // ── 수면 높이장 ──
 fn hSample(xz0: vec2f) -> vec4f {
-  // 벽 바깥 칸은 비어 있으므로 벽 바로 안쪽 값을 씁니다 (벽에서 본 수면과 높이장이 어긋나지 않게)
-  var xz = xz0;
-  let r = length(xz);
-  if (r > 0.985) { xz *= 0.985 / r; }
-  let n = F.params.y;
-  let uv = ((xz + 1.0) * 0.5 * (n - 1.0) + 0.5) / n;
+  // 벽 바깥은 벽 바로 안쪽 값을 씁니다 (벽에서 본 수면과 높이장이 어긋나지 않게)
+  let xz = clamp(xz0, vec2f(-HX, -HZ), vec2f(HX, HZ));
+  let uv = ((xz + vec2f(HX, HZ)) / DX + 0.5) / vec2f(NXF, NZF);
   return textureSampleLevel(hTex, samp, uv, 0.0);
 }
 fn hAt(xz: vec2f) -> f32 { return hSample(xz).r; }
@@ -743,7 +751,7 @@ fn surfN(xz: vec2f) -> vec3f { let s = hSample(xz); return normalize(vec3f(-s.g,
 // below = 물속에서 출발. 수면에 막 닿은 직후의 위치 오차로 반대편에 있다고 잘못 읽지 않게, 출발 쪽 부호를 정해 둡니다.
 fn marchSurf(p: vec3f, d: vec3f, tmax: f32, below: bool) -> f32 {
   let lv = F.params.x;
-  let A = 0.21;   // 높이장 제한(±0.2)보다 조금 넓게
+  let A = 0.36;   // 높이장 제한(±0.35)보다 조금 넓게
   var ta = 0.0;
   var tb = tmax;
   if (abs(d.y) > 1e-5) {
@@ -757,7 +765,7 @@ fn marchSurf(p: vec3f, d: vec3f, tmax: f32, below: bool) -> f32 {
   var fPrev = q0.y - surfY(q0.xz);
   if (below) { fPrev = min(fPrev, -1e-6); } else { fPrev = max(fPrev, 1e-6); }
   var tPrev = ta;
-  let STEPS = 16;
+  let STEPS = 20;
   for (var k = 1; k <= STEPS; k++) {
     let t = mix(ta, tb, f32(k) / f32(STEPS));
     let q = p + d * t;
@@ -781,7 +789,7 @@ fn marchSurf(p: vec3f, d: vec3f, tmax: f32, below: bool) -> f32 {
 }
 
 // ── 바닥 ──
-fn caustic(xz: vec2f) -> f32 { return textureSampleLevel(causticTex, samp, xz / 2.2 + 0.5, 0.0).r; }
+fn caustic(xz: vec2f) -> f32 { return textureSampleLevel(causticTex, samp, xz / vec2f(CX, CZ) * 0.5 + 0.5, 0.0).r; }
 
 // 수조 안 바닥 (유리 바닥 너머 스튜디오 바닥): 수면을 지나 모인 커스틱이 비칩니다
 fn innerFloor(p: vec3f) -> vec3f {
@@ -798,16 +806,16 @@ fn innerFloor(p: vec3f) -> vec3f {
 fn floorLight(p: vec3f) -> vec3f {
   let L = F.sun.xyz;
   var tr = vec3f(1.0);
-  let lenO = cylSeg(p, L, RO, YB, YT);
+  let lenO = boxSeg(p, L, BO0, BO1);
   if (lenO > 0.0) {
-    let lenI = cylSeg(p, L, RI, YF, YT);
-    let lenW = cylSeg(p, L, RI, YF, F.params.x);
+    let lenI = boxSeg(p, L, BI0, BI1);
+    let lenW = boxSeg(p, L, BI0, vec3f(HX, F.params.x, HZ));
     let glass = max(lenO - lenI, 0.0);
     tr = vec3f(0.86) * exp(-GLASS_ABS * glass * 4.0) * exp(-F.waterAbs.rgb * lenW);
     if (lenW > 0.0) {
       let t = (F.params.x * 0.5 - p.y) / L.y;
       let q = p + L * t;
-      if (dot(q.xz, q.xz) < RI * RI) { tr *= mix(1.0, caustic(q.xz), 0.85); }
+      if (inRect(q.xz, 0.0)) { tr *= mix(1.0, caustic(q.xz), 0.85); }
       else { tr *= 0.6; }
     }
     // 두꺼운 벽을 비스듬히 지나는 빛은 꺾여 나가 어두운 테두리가 생깁니다
@@ -831,7 +839,10 @@ fn floorLight(p: vec3f) -> vec3f {
 
 fn studioFloor(p: vec3f, uv: vec2f) -> vec3f {
   let r = length(p.xz);
-  let ao = 1.0 - 0.32 * exp(-pow(max(r - RO, 0.0), 2.0) / 0.012) * step(RO, r + 0.001);
+  // 수족관 바닥 둘레의 접촉 그늘
+  let e = max(abs(p.xz) - vec2f(HXO, HZO), vec2f(0.0));
+  let outside = select(0.0, 1.0, abs(p.x) > HXO || abs(p.z) > HZO);
+  let ao = 1.0 - 0.32 * exp(-dot(e, e) / 0.012) * outside;
   let lit = 0.55 + 0.45 * F.sunCol.rgb * F.sun.w * floorLight(p) * smoothstep(0.0, 0.25, F.sun.y);
   let col = F.floorCol.rgb * lit * ao;
   return mix(col, bgColor(uv), smoothstep(3.5, 9.0, r));
@@ -897,7 +908,7 @@ struct COut { @builtin(position) pos: vec4f, @location(0) q: vec3f, @location(1)
   let Q = P + d * ((P.y - YF) / max(-d.y, 0.05));
   let Q0 = vec3f(xz.x, lv, xz.y) + d0 * ((lv - YF) / max(-d0.y, 0.05));
   var o: COut;
-  o.pos = vec4f(Q.x / 1.1, -Q.z / 1.1, 0.0, 1.0);
+  o.pos = vec4f(Q.x / CX, -Q.z / CZ, 0.0, 1.0);
   o.q = Q;
   o.q0 = Q0;
   return o;
@@ -1016,27 +1027,15 @@ fn traceTank(ro: vec3f, rd: vec3f) -> vec3f {
   var thr = vec3f(1.0);
   let L = F.sun.xyz;
   let sunC = F.sunCol.rgb * F.sun.w;
-  // 바깥 원기둥 옆면 또는 위 뚜껑 자리
-  var t0 = 1e9;
-  var top = false;
-  let co = cylHit(ro, d, RO);
-  if (co.x > 0.0) {
-    let y = ro.y + d.y * co.x;
-    if (y >= YB && y <= YT) { t0 = co.x; }
-  }
-  if (t0 > 1e8 && d.y < 0.0) {
-    let tc = (YT - ro.y) / d.y;
-    let pc = ro + d * tc;
-    if (tc > 0.0 && dot(pc.xz, pc.xz) <= RO * RO) { t0 = tc; top = true; }
-  }
-  if (t0 > 1e8) { return behind(ro, d); }
-  var p = ro + d * t0;
+  // 바깥 상자(유리 바깥면). 윗면 가운데는 열린 입구입니다
+  let ob = boxHit(ro, d, BO0, BO1);
+  if (ob.tn <= 0.0 || ob.tn >= ob.tf) { return behind(ro, d); }
+  var p = ro + d * ob.tn;
   var med = 2;   // 0 안쪽 공기, 1 물, 2 유리
-  if (top && dot(p.xz, p.xz) < RI * RI) {
+  if (ob.nn.y > 0.5 && inRect(p.xz, 0.0)) {
     med = 0;
   } else {
-    var n = vec3f(0.0, 1.0, 0.0);
-    if (!top) { n = normalize(vec3f(p.x, 0.0, p.z)); }
+    let n = ob.nn;
     let f = schlick(-dot(d, n), 0.04);
     col += thr * f * env(reflect(d, n)) + thr * sunC * ggx(n, -d, L, 0.02) * f * 2.0;
     thr *= 1.0 - f;
@@ -1045,67 +1044,43 @@ fn traceTank(ro: vec3f, rd: vec3f) -> vec3f {
   for (var ev = 0; ev < 8; ev++) {
     p += d * 1e-4;
     if (med == 2) {
+      // 유리 속: 안쪽 공간으로 들어가거나 바깥면으로 나갑니다
       var tB = 1e9;
       var kind = 0;
-      let ci = cylHit(p, d, RI);
-      if (ci.x > 1e-4) {
-        let y = p.y + d.y * ci.x;
-        if (y >= YF && y <= YT) { tB = ci.x; kind = 1; }
-      }
-      let co2 = cylHit(p, d, RO);
-      if (co2.y > 1e-4 && co2.y < tB) {
-        let y = p.y + d.y * co2.y;
-        if (y >= YB && y <= YT) { tB = co2.y; kind = 2; }
-      }
-      if (d.y > 0.0) {
-        let t = (YT - p.y) / d.y;
-        if (t > 1e-4 && t < tB) { tB = t; kind = 3; }
-        if (p.y < YF) {
-          let t5 = (YF - p.y) / d.y;
-          let q = p + d * t5;
-          if (t5 > 1e-4 && t5 < tB && dot(q.xz, q.xz) < RI * RI) { tB = t5; kind = 5; }
-        }
-      }
-      if (d.y < 0.0) {
-        let t = (YB - p.y) / d.y;
-        if (t > 1e-4 && t < tB) { tB = t; kind = 4; }
-      }
+      var nK = vec3f(0.0);
+      let cb = boxHit(p, d, BI0, BI1);
+      if (cb.tn > 1e-4 && cb.tn < cb.tf && cb.nn.y < 0.5) { tB = cb.tn; kind = 1; nK = cb.nn; }
+      let ob2 = boxHit(p, d, BO0, BO1);
+      if (ob2.tf > 1e-4 && ob2.tf < tB) { tB = ob2.tf; kind = 2; nK = ob2.nf; }
       if (kind == 0) { break; }
       thr *= exp(-GLASS_ABS * tB);
       p += d * tB;
-      if (kind == 4) {
-        // 유리 바닥 아래 스튜디오 바닥: 벽 밑이면 이미 그린 바닥을, 안쪽이면 수조 바닥 밝기를 씁니다
-        if (dot(p.xz, p.xz) > RI * RI) {
-          let s = sampleScene(p);
-          if (s.x >= 0.0) { return col + thr * s.rgb; }
+      if (kind == 2) {
+        if (nK.y < -0.5) {
+          // 바닥 유리 아래 스튜디오 바닥: 벽 밑이면 이미 그린 바닥을, 안쪽이면 수조 바닥 밝기를 씁니다
+          if (!inRect(p.xz, 0.0)) {
+            let s = sampleScene(p);
+            if (s.x >= 0.0) { return col + thr * s.rgb; }
+          }
+          return col + thr * innerFloor(p);
         }
-        return col + thr * innerFloor(p);
-      }
-      if (kind == 2 || kind == 3) {
-        var nn = vec3f(0.0, 1.0, 0.0);
-        if (kind == 2) { nn = normalize(vec3f(p.x, 0.0, p.z)); }
-        let r = refract(d, -nn, 1.5);
-        if (dot(r, r) < 1e-6) { d = reflect(d, -nn); continue; }
+        let r = refract(d, -nK, 1.5);
+        if (dot(r, r) < 1e-6) { d = reflect(d, -nK); continue; }
         return col + thr * behind(p, r);
       }
-      var N = vec3f(0.0, -1.0, 0.0);
-      if (kind == 1) { N = normalize(vec3f(p.x, 0.0, p.z)); }
       let water = p.y < surfY(p.xz);
-      let r = refract(d, N, select(1.5, 1.5 / 1.33, water));
-      if (dot(r, r) < 1e-6) { d = reflect(d, N); continue; }
+      let r = refract(d, nK, select(1.5, 1.5 / 1.33, water));
+      if (dot(r, r) < 1e-6) { d = reflect(d, nK); continue; }
       d = r;
       med = select(0, 1, water);
       continue;
     }
+    let cb = boxHit(p, d, BI0, BI1);
+    let nK = cb.nf;
     if (med == 0) {
-      var tB = 1e9;
-      var kind = 0;
-      let ci = cylHit(p, d, RI);
-      if (ci.y > 1e-4) { tB = ci.y; kind = 1; }
-      if (d.y > 0.0) {
-        let t = (YT - p.y) / d.y;
-        if (t > 0.0 && t < tB) { tB = t; kind = 2; }
-      }
+      var tB = cb.tf;
+      var kind = 1;
+      if (nK.y > 0.5) { kind = 2; }   // 열린 위로 나감
       let ts = marchSurf(p, d, min(tB, 8.0), false);
       if (ts > 0.0 && ts < tB) { tB = ts; kind = 3; }
       // 수조 안 공중의 물방울은 이미 그려 둔 화면에서 읽습니다
@@ -1114,13 +1089,11 @@ fn traceTank(ro: vec3f, rd: vec3f) -> vec3f {
         let s = sampleScene(p + d * tb);
         if (s.a > 0.3) { return col + thr * s.rgb; }
       }
-      if (kind == 0) { break; }
       p += d * tB;
       if (kind == 2) { return col + thr * behind(p, d); }
       if (kind == 1) {
-        let N = -normalize(vec3f(p.x, 0.0, p.z));
-        let r = refract(d, N, 1.0 / 1.5);
-        if (dot(r, r) < 1e-6) { d = reflect(d, N); continue; }
+        let r = refract(d, -nK, 1.0 / 1.5);
+        if (dot(r, r) < 1e-6) { d = reflect(d, -nK); continue; }
         d = r;
         med = 2;
         continue;
@@ -1135,25 +1108,19 @@ fn traceTank(ro: vec3f, rd: vec3f) -> vec3f {
       continue;
     }
     // 물속: 지난 길이만큼 청록으로 흡수되고 해빛이 흩어집니다
-    var tB = 1e9;
-    var kind = 0;
-    let ci = cylHit(p, d, RI);
-    if (ci.y > 1e-4) { tB = ci.y; kind = 1; }
-    if (d.y < 0.0) {
-      let t = (YF - p.y) / d.y;
-      if (t > 1e-4 && t < tB) { tB = t; kind = 2; }
-    }
+    var tB = cb.tf;
+    var kind = 1;
+    if (nK.y < -0.5) { kind = 2; }
     let ts = marchSurf(p, d, min(tB, 8.0), true);
     if (ts > 0.0 && ts < tB) { tB = ts; kind = 3; }
-    if (kind == 0) { break; }
+    if (kind == 1 && nK.y > 0.5) { break; }
     col += thr * waterScatter(tB);
     thr *= exp(-F.waterAbs.rgb * tB);
     p += d * tB;
     if (kind == 2) { return col + thr * innerFloor(p); }
     if (kind == 1) {
-      let N = -normalize(vec3f(p.x, 0.0, p.z));
-      let r = refract(d, N, 1.33 / 1.5);
-      if (dot(r, r) < 1e-6) { d = reflect(d, N); continue; }
+      let r = refract(d, -nK, 1.33 / 1.5);
+      if (dot(r, r) < 1e-6) { d = reflect(d, -nK); continue; }
       d = r;
       med = 2;
       continue;
@@ -1200,29 +1167,31 @@ function buildSphere(SL = 40, ST = 28) {
   return { data: new Float32Array(v), index: new Uint32Array(idx) };
 }
 
-// 수조 대역 메시: 바깥 원기둥 옆면 + 위 뚜껑. 이 면에서 광선 추적을 시작합니다
-function buildTankProxy(SEG = 96) {
-  const R = RO * 1.004, v = [], idx = [];
-  for (let j = 0; j <= SEG; j++) {
-    const th = (j / SEG) * Math.PI * 2;
-    v.push(R * Math.cos(th), YB, R * Math.sin(th), R * Math.cos(th), YT + 0.004, R * Math.sin(th));
+// 수조 대역 메시: 바깥 상자의 네 옆면 + 윗면. 이 면에서 광선 추적을 시작합니다 (바깥에서 보아 반시계)
+function buildTankProxy() {
+  const x = HXO * 1.003, z = HZO * 1.003, y0 = YB, y1 = YT + 0.004;
+  const faces = [
+    [[-x, y0, z], [x, y0, z], [x, y1, z], [-x, y1, z]],       // 앞 +z
+    [[x, y0, -z], [-x, y0, -z], [-x, y1, -z], [x, y1, -z]],   // 뒤 −z
+    [[x, y0, z], [x, y0, -z], [x, y1, -z], [x, y1, z]],       // 오른쪽 +x
+    [[-x, y0, -z], [-x, y0, z], [-x, y1, z], [-x, y1, -z]],   // 왼쪽 −x
+    [[-x, y1, z], [x, y1, z], [x, y1, -z], [-x, y1, -z]],     // 위 +y
+  ];
+  const v = [], idx = [];
+  for (const f of faces) {
+    const b = v.length / 3;
+    for (const c of f) v.push(...c);
+    idx.push(b, b + 1, b + 2, b, b + 2, b + 3);
   }
-  for (let j = 0; j < SEG; j++) {
-    const a = j * 2, b = (j + 1) * 2, c = a + 1, d = b + 1;
-    idx.push(a, c, b, b, c, d);
-  }
-  const center = v.length / 3;
-  v.push(0, YT + 0.004, 0);
-  for (let j = 0; j < SEG; j++) idx.push(center, (j + 1) * 2 + 1, j * 2 + 1);
   return { data: new Float32Array(v), index: new Uint32Array(idx) };
 }
 
-function buildCausticGrid(NC = 160) {
+// 수면 격자를 해빛 굴절 방향으로 바닥에 비출 메시. 벽 너머까지 조금 넓게 덮어 가장자리가 깨지지 않게 합니다
+function buildCausticGrid(NCX = 200, NCZ = 120) {
   const v = [], idx = [];
-  // 원 밖까지 조금 넓게 덮습니다 (원 밖은 높이 0 인 평평한 물로 읽혀 경계가 톱니처럼 깨지지 않습니다)
-  for (let j = 0; j < NC; j++) for (let i = 0; i < NC; i++) v.push(-1.1 + (2.2 * i) / (NC - 1), -1.1 + (2.2 * j) / (NC - 1));
-  for (let j = 0; j < NC - 1; j++) for (let i = 0; i < NC - 1; i++) {
-    const a = j * NC + i, b = a + 1, c = a + NC, d = c + 1;
+  for (let j = 0; j < NCZ; j++) for (let i = 0; i < NCX; i++) v.push(HX * 1.08 * (-1 + (2 * i) / (NCX - 1)), HZ * 1.08 * (-1 + (2 * j) / (NCZ - 1)));
+  for (let j = 0; j < NCZ - 1; j++) for (let i = 0; i < NCX - 1; i++) {
+    const a = j * NCX + i, b = a + 1, c = a + NCX, d = c + 1;
     idx.push(a, b, c, b, d, c);
   }
   return { data: new Float32Array(v), index: new Uint32Array(idx) };
@@ -1233,7 +1202,7 @@ function buildCausticGrid(NC = 160) {
 const canvas = document.getElementById('view');
 const MSAA = 4;
 const HDR = 'rgba16float';
-const CAUSTIC_SIZE = 512;
+const CAUSTIC_W = 512, CAUSTIC_H = Math.round((512 * CZ) / CX);
 let gpu = null;
 let lostOnce = false;
 
@@ -1272,15 +1241,15 @@ async function initGPU() {
     index: new Uint32Array([0, 2, 1, 1, 2, 3]),
   });
 
-  const cells = NGRID * NGRID * 4;
+  const cells = NX * NZ * 4;
   const field = ['h', 'v', 'lh', 'lv'].map(() => device.createBuffer({ size: cells, usage: U.STORAGE | U.COPY_DST | U.COPY_SRC }));
-  const hTex = device.createTexture({ size: [NGRID, NGRID], format: 'rgba16float', usage: T.STORAGE_BINDING | T.TEXTURE_BINDING });
-  const simParamBuf = device.createBuffer({ size: 48, usage: U.UNIFORM | U.COPY_DST });
+  const hTex = device.createTexture({ size: [NX, NZ], format: 'rgba16float', usage: T.STORAGE_BINDING | T.TEXTURE_BINDING });
+  const simParamBuf = device.createBuffer({ size: 64, usage: U.UNIFORM | U.COPY_DST });
   const impBuf = device.createBuffer({ size: 1024, usage: U.UNIFORM | U.COPY_DST });
   const frameBuf = device.createBuffer({ size: 304, usage: U.UNIFORM | U.COPY_DST });
   const dropBuf = device.createBuffer({ size: (NB + NS) * 80, usage: U.STORAGE | U.COPY_DST });
 
-  const causticTex = device.createTexture({ size: [CAUSTIC_SIZE, CAUSTIC_SIZE], format: 'r16float', usage: T.RENDER_ATTACHMENT | T.TEXTURE_BINDING });
+  const causticTex = device.createTexture({ size: [CAUSTIC_W, CAUSTIC_H], format: 'r16float', usage: T.RENDER_ATTACHMENT | T.TEXTURE_BINDING });
   const dummy = device.createTexture({ size: [1, 1], format: HDR, usage: T.TEXTURE_BINDING });
   const linear = device.createSampler({ magFilter: 'linear', minFilter: 'linear', addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge' });
 
@@ -1372,7 +1341,7 @@ async function initGPU() {
     device, ctx, format, P, sphere, tank, cgrid, floor, field, simParamBuf, impBuf, frameBuf, dropBuf,
     causticTex, dummy, group0, g0Caustic, g0Floor, g1, simGroup,
     targets: null, w: 0, h: 0, simAcc: 0, resetField: false,
-    simParams: new ArrayBuffer(48), impData: new Float32Array(256), frameData: new Float32Array(76),
+    simParams: new ArrayBuffer(64), impData: new Float32Array(256), frameData: new Float32Array(76),
     dropData: new Float32Array((NB + NS) * 20),
   };
   device.lost.then((e) => {
@@ -1410,7 +1379,7 @@ function ensureTargets() {
 
 /* ── 카메라 ──────────────────────────────────────────────────────────────── */
 
-const cam = { yaw: 0.55, pitch: 0.34, dist: 4.9, target: [0, 0.8, 0], vyaw: 0, vpitch: 0, fov: (38 * Math.PI) / 180 };
+const cam = { yaw: 0.5, pitch: 0.3, dist: 5.2, target: [0, 0.72, 0], vyaw: 0, vpitch: 0, fov: (38 * Math.PI) / 180 };
 const aspect = () => (canvas.clientWidth || 1) / (canvas.clientHeight || 1);
 const distFit = () => Math.max(1, 1.0 / aspect());
 function camEye() {
@@ -1435,7 +1404,7 @@ function rayFrom(x, y) {
 function runSim(enc, frameDt) {
   const { device, P } = gpu;
   if (gpu.resetField) {
-    const z = new Float32Array(NGRID * NGRID);
+    const z = new Float32Array(NX * NZ);
     for (const b of gpu.field) device.queue.writeBuffer(b, 0, z);
     gpu.resetField = false;
   }
@@ -1453,61 +1422,54 @@ function runSim(enc, frameDt) {
     const m = impulses[k];
     id.set([m.x, m.z, m.s, m.amp, m.kind, m.dx, m.dz, 0], k * 8);
   }
-  const dx = 2 / (NGRID - 1);
+  const dx = DX;
   const sp = gpu.simParams, u = new Uint32Array(sp), f = new Float32Array(sp);
-  u[0] = NGRID; u[1] = count;
+  u[0] = NX; u[1] = count; u[3] = NZ;
   f[2] = impulseMean(count, dx);
   if (!paused) impulses.length = 0;
   f[4] = SIM_DT;
   f[5] = 1.2;                                           // c²
   // 안정 조건: 가장 짧은 파장 λ=8/dx² 에서 (c²λ + σλ²)Δt² ≤ 2(2 − νλΔt).
-  // 끝값(σ 2.2e-5, ν 2.5e-3)에서 2.27 ≤ 2.78 — 둘을 함께 올려도 터지지 않게 잡은 값입니다
-  f[6] = settings.tension * 2.2e-5;                     // σ 표면장력
+  // dx 2mm, 끝값(σ 2.0e-5, ν 2.5e-3)에서 2.49 ≤ 2.67 — 둘을 함께 올려도 터지지 않게 잡은 값입니다
+  f[6] = settings.tension * 2.0e-5;                     // σ 표면장력
   f[7] = settings.visc * 0.0025;                        // ν 점성 확산
   f[8] = Math.exp(-(0.12 + settings.visc * 2.2) * SIM_DT);
   f[9] = 1 / (dx * dx);
   f[10] = dx;
   f[11] = 1 - 0.02 * SIM_DT;
+  f[12] = HX; f[13] = HZ;
   device.queue.writeBuffer(gpu.simParamBuf, 0, sp);
   device.queue.writeBuffer(gpu.impBuf, 0, id);
   const pass = enc.beginComputePass();
   pass.setBindGroup(0, gpu.simGroup);
-  const wg = Math.ceil(NGRID / 8);
-  if (count) { pass.setPipeline(P.impulse); pass.dispatchWorkgroups(wg, wg); }
+  const wx = Math.ceil(NX / 8), wz = Math.ceil(NZ / 8);
+  if (count) { pass.setPipeline(P.impulse); pass.dispatchWorkgroups(wx, wz); }
   for (let k = 0; k < n; k++) {
-    pass.setPipeline(P.lap); pass.dispatchWorkgroups(wg, wg);
-    pass.setPipeline(P.step); pass.dispatchWorkgroups(wg, wg);
+    pass.setPipeline(P.lap); pass.dispatchWorkgroups(wx, wz);
+    pass.setPipeline(P.step); pass.dispatchWorkgroups(wx, wz);
   }
-  pass.setPipeline(P.pack); pass.dispatchWorkgroups(wg, wg);
+  pass.setPipeline(P.pack); pass.dispatchWorkgroups(wx, wz);
   pass.end();
 }
 
 // 격자 위에서 충격들의 합을 구해 칸 수로 나눈 값. 셰이더가 모든 칸에서 빼면 충격이 물을 더하거나 빼지 않습니다
 // (수조 부피는 따로 세므로, 물결은 높이를 옮기기만 해야 합니다)
-let insideCount = 0;
 function impulseMean(count, dx) {
-  if (!insideCount) {
-    for (let j = 0; j < NGRID; j++) for (let i = 0; i < NGRID; i++) {
-      const x = -1 + i * dx, z = -1 + j * dx;
-      if (x * x + z * z <= 1) insideCount++;
-    }
-  }
   let sum = 0;
   for (let k = 0; k < count; k++) {
     const m = impulses[k];
     const R = m.s * 3;
-    const i0 = Math.max(0, Math.floor((m.x - R + 1) / dx)), i1 = Math.min(NGRID - 1, Math.ceil((m.x + R + 1) / dx));
-    const j0 = Math.max(0, Math.floor((m.z - R + 1) / dx)), j1 = Math.min(NGRID - 1, Math.ceil((m.z + R + 1) / dx));
+    const i0 = Math.max(0, Math.floor((m.x - R + HX) / dx)), i1 = Math.min(NX - 1, Math.ceil((m.x + R + HX) / dx));
+    const j0 = Math.max(0, Math.floor((m.z - R + HZ) / dx)), j1 = Math.min(NZ - 1, Math.ceil((m.z + R + HZ) / dx));
     for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
-      const x = -1 + i * dx, z = -1 + j * dx;
-      if (x * x + z * z > 1) continue;
+      const x = -HX + i * dx, z = -HZ + j * dx;
       const ddx = x - m.x, ddz = z - m.z, r2 = (ddx * ddx + ddz * ddz) / (m.s * m.s);
       if (r2 > 9) continue;
       const e = Math.exp(-r2);
       sum += m.kind < 0.5 ? m.amp * (1 - r2) * e : m.amp * 2 * (ddx * m.dx + ddz * m.dz) / m.s * e;
     }
   }
-  return sum / insideCount;
+  return sum / (NX * NZ);
 }
 
 function uploadDrops() {
@@ -1546,7 +1508,7 @@ function writeFrame(viewProj, view, eye) {
   const room = clamp((c.floor[0] * 0.2126 + c.floor[1] * 0.7152 + c.floor[2] * 0.0722) / 0.7, 0.15, 1.2);
   fd.set([0.03 * room, 0.2 * room, 0.24 * room, 0], 60);                   // 물 산란색
   fd.set([gpu.w, gpu.h, 1 / gpu.w, 1 / gpu.h], 64);
-  fd.set([level, NGRID, isDark() ? 1 : 0, Math.tan(cam.fov / 2)], 68);
+  fd.set([level, NX, isDark() ? 1 : 0, Math.tan(cam.fov / 2)], 68);
   gpu.device.queue.writeBuffer(gpu.frameBuf, 0, fd);
 }
 
@@ -1614,21 +1576,17 @@ function render(frameDt) {
 /* ── 고르기 ──────────────────────────────────────────────────────────────── */
 
 // 광선이 처음 물에 들어가는 점 (위 수면 또는 옆 벽). 유리 굴절은 무시합니다
+// 광선이 처음 물(안쪽 상자의 수위 아래)에 들어가는 점. 유리 굴절은 무시합니다
 function rayWater(o, d) {
-  let best = null, bt = Infinity;
-  if (o[1] > level && d[1] < 0) {
-    const t = (level - o[1]) / d[1];
-    const p = add(o, mul(d, t));
-    if (Math.hypot(p[0], p[2]) < RI) { best = p; bt = t; }
+  const lo = [-HX, YF, -HZ], hi = [HX, level, HZ];
+  let tn = -Infinity, tf = Infinity;
+  for (let a = 0; a < 3; a++) {
+    if (Math.abs(d[a]) < 1e-9) { if (o[a] < lo[a] || o[a] > hi[a]) return null; continue; }
+    const t0 = (lo[a] - o[a]) / d[a], t1 = (hi[a] - o[a]) / d[a];
+    tn = Math.max(tn, Math.min(t0, t1)); tf = Math.min(tf, Math.max(t0, t1));
   }
-  const a = d[0] * d[0] + d[2] * d[2], b = o[0] * d[0] + o[2] * d[2], c = o[0] * o[0] + o[2] * o[2] - RI * RI;
-  const disc = b * b - a * c;
-  if (a > 1e-8 && disc > 0) {
-    const t = (-b - Math.sqrt(disc)) / a;
-    const p = add(o, mul(d, t));
-    if (t > 0 && t < bt && p[1] >= YF && p[1] <= level) { best = p; bt = t; }
-  }
-  return best;
+  if (tn > tf || tn <= 0) return null;
+  return add(o, mul(d, tn));
 }
 function rayBody(o, d) {
   let best = null, bt = Infinity;
@@ -1666,7 +1624,7 @@ function setTargetFromRay(x, y) {
   if (b.state === 'gather' && T[1] < level) {
     const vx = (T[0] - hold.target[0]) / dt, vz = (T[2] - hold.target[2]) / dt;
     const sp = Math.hypot(vx, vz);
-    if (sp > 0.05 && Math.hypot(T[0], T[2]) < RI) {
+    if (sp > 0.05 && inRect(T[0], T[2])) {
       const depth = Math.exp(-(level - T[1]) * 1.2);
       impulse(T[0], T[2], 0.08, clamp(sp, 0, 4) * 0.9 * depth, 1, vx / sp, vz / sp);
       impulse(T[0] + (Math.random() - 0.5) * 0.1, T[2] + (Math.random() - 0.5) * 0.1, 0.05, (Math.random() - 0.5) * clamp(sp, 0, 4) * 0.5 * depth);
@@ -1693,7 +1651,7 @@ function updateHoldState() {
   if (b.state === 'gather' && T[1] > level + r * 0.6) {
     b.state = 'held';
     impulse(b.p[0], b.p[2], Math.max(r * 1.2, 0.05), -0.6 * (r / 0.2));
-  } else if (b.state === 'held' && T[1] < level && Math.hypot(T[0], T[2]) < RI - r) {
+  } else if (b.state === 'held' && T[1] < level && inRect(T[0], T[2], r)) {
     // 들고 있던 물을 다시 물속으로 내리면 이어서 뜹니다
     b.state = 'gather';
     b.hold = -1.6 * Math.log(Math.max(1e-3, 1 - (b.V - VMIN) / (VMAX - VMIN)));
@@ -1848,6 +1806,14 @@ function showFallback(err) {
     $('fallback-text').textContent = code === 'lost'
       ? 'GPU 장치가 두 번 끊겼습니다. 페이지를 새로 고쳐 주세요.'
       : '셰이더나 파이프라인을 만들지 못했습니다. 개발자 도구 콘솔에 자세한 오류가 있습니다.';
+  } else if (code === 'no-webgpu' && !window.isSecureContext) {
+    // WebGPU 는 보안 컨텍스트(HTTPS 또는 localhost)에서만 열립니다. http:// + IP 주소로 열면 브라우저가
+    // 지원하더라도 navigator.gpu 가 아예 없습니다
+    let host = location;
+    try { host = window.top.location; } catch { /* 다른 출처의 부모 */ }
+    const local = host.port ? `http://localhost:${host.port}${host.pathname}` : 'http://localhost/…';
+    $('fallback-title').textContent = '보안 연결이 아니라 WebGPU 가 꺼져 있습니다';
+    $('fallback-text').textContent = `브라우저는 HTTPS 이거나 localhost 인 주소에서만 WebGPU 를 엽니다. 지금 주소(${host.protocol}//${host.host})는 둘 다 아닙니다. 이 컴퓨터라면 ${local} 로, 다른 기기라면 HTTPS 주소로 열어 주세요.`;
   } else if (code === 'no-adapter') {
     $('fallback-text').textContent = '이 기기의 GPU 를 쓸 수 없습니다. 하드웨어 가속이 켜져 있는지 확인하거나 Chrome·Edge 113 이상, Safari 26 이상에서 열어 주세요.';
   }
@@ -1900,18 +1866,16 @@ window.aquaVessel = {
   bodies, spray, settings, cam, resetSim, totalVolume, impulse,
   get tankV() { return tankV; }, get level() { return level; }, get pending() { return pending; }, get gpu() { return gpu; },
   V0, VMAX,
-  // 수면 높이장 읽기: 원 안 칸의 합·최댓값·최솟값
+  // 수면 높이장 읽기: 평균·최댓값·최솟값
   async readField() {
-    const d = gpu.device, size = NGRID * NGRID * 4;
+    const d = gpu.device, size = NX * NZ * 4;
     const rb = d.createBuffer({ size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
     const enc = d.createCommandEncoder(); enc.copyBufferToBuffer(gpu.field[0], 0, rb, 0, size); d.queue.submit([enc.finish()]);
     await rb.mapAsync(GPUMapMode.READ);
     const h = new Float32Array(rb.getMappedRange().slice(0)); rb.unmap(); rb.destroy();
-    let sum = 0, mx = -1e9, mn = 1e9, n = 0; const dx = 2 / (NGRID - 1);
-    for (let j = 0; j < NGRID; j++) for (let i = 0; i < NGRID; i++) {
-      const x = -1 + i * dx, z = -1 + j * dx; if (x * x + z * z > 1) continue;
-      const v = h[j * NGRID + i]; sum += v; n++; if (v > mx) mx = v; if (v < mn) mn = v;
-    }
+    let sum = 0, mx = -1e9, mn = 1e9;
+    for (const v of h) { sum += v; if (v > mx) mx = v; if (v < mn) mn = v; }
+    const n = h.length;
     return { mean: sum / n, max: mx, min: mn };
   },
   project(p) {

@@ -1,6 +1,6 @@
 ---
 name: Aqua Vessel
-description: 회색 스튜디오 접시 위에 두꺼운 유리 수조 하나를 올리고, 유리 패널 하나로 물과 빛을 조절하는 실시간 3D 무대
+description: 회색 스튜디오 접시 위에 두꺼운 유리 수족관 하나를 올리고, 유리 패널 하나로 물과 빛을 조절하는 실시간 3D 무대
 colors:
   studio-floor: '#d3d3d5'
   studio-floor-dark: '#151517'

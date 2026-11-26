@@ -13,7 +13,7 @@ type Keyword = string | { code: string };
 const KEYWORDS: { group: string; items: Keyword[] }[] = [
   {
     group: 'Rendering',
-    items: ['WebGPU', 'WGSL', '렌더 패스 6 + compute', 'MSAA 4×', 'rgba16float', '커스틱 512²'],
+    items: ['WebGPU', 'WGSL', '렌더 패스 6 + compute', 'MSAA 4×', 'rgba16float', '커스틱 512×315'],
   },
   {
     group: 'Water',
@@ -21,11 +21,11 @@ const KEYWORDS: { group: string; items: Keyword[] }[] = [
   },
   {
     group: 'Physics',
-    items: ['수면 192² 파동 · 300Hz', '표면장력 ∇⁴ · 점성', '물방울 240Hz', '2·3차 변형 모드', '총부피 보존'],
+    items: ['수면 241×141 파동 · 300Hz', '표면장력 ∇⁴ · 점성', '물방울 240Hz', '2·3차 변형 모드', '총부피 보존'],
   },
   {
     group: 'Stack',
-    items: [{ code: 'aqua-vessel.html' }, 'HTML 한 장 · 87KB', '외부 요청 0', '새 의존성 0', 'React 19 · iframe'],
+    items: [{ code: 'aqua-vessel.html' }, 'HTML 한 장 · 88KB', '외부 요청 0', '새 의존성 0', 'React 19 · iframe'],
   },
 ];
 
@@ -95,7 +95,7 @@ function VesselStage() {
       <div className="h-[min(78vh,720px)] min-h-[480px] overflow-hidden rounded-[40px] border border-white/50 bg-[#dcdcde] shadow-[inset_0_2px_10px_rgba(0,0,0,0.08),0_1px_0_rgba(255,255,255,0.6)] transition-colors dark:border-white/5 dark:bg-[#1d1d21] dark:shadow-[inset_0_2px_10px_rgba(0,0,0,0.5)]">
         <iframe
           ref={frame}
-          title="Aqua Vessel — WebGPU 유리 수조 물놀이"
+          title="Aqua Vessel — WebGPU 유리 수족관 물놀이"
           srcDoc={srcDoc}
           onLoad={() => frame.current?.contentWindow?.postMessage({ type: THEME_MESSAGE, theme }, '*')}
           className="block h-full w-full border-0"
