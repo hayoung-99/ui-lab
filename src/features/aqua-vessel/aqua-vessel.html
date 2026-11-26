@@ -1,0 +1,1927 @@
+<!doctype html>
+<html lang="ko" data-theme="auto">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>Aqua Vessel</title>
+<meta name="description" content="두꺼운 유리 수조 속 물을 떠서 들고 흔들다 떨어뜨리는 물놀이. 네이티브 WebGPU·WGSL 로 굴절·커스틱·흡수를 그리고 GPU 파동 시뮬레이션으로 물결을 만듭니다." />
+<!-- 파비콘 요청도 네트워크 요청이므로 비워 둡니다 -->
+<link rel="icon" href="data:," />
+<style>
+  :root {
+    color-scheme: light;
+    --bg: #dcdcde;
+    --ink: #171717;
+    --ink-strong: #262626;
+    --ink-body: #404040;
+    --ink-muted: #525252;
+    --card: rgba(255, 255, 255, 0.55);
+    --edge: rgba(255, 255, 255, 0.6);
+    --chip: rgba(255, 255, 255, 0.45);
+    --line: rgba(0, 0, 0, 0.1);
+    --track: rgba(0, 0, 0, 0.1);
+    --thumb: #262626;
+    --shadow: 0 1px 0 rgba(255, 255, 255, 0.7), 0 20px 40px -24px rgba(0, 0, 0, 0.35);
+    --focus: #6366f1;
+  }
+  :root[data-theme='dark'] {
+    color-scheme: dark;
+    --bg: #1d1d21;
+    --ink: #f5f5f5;
+    --ink-strong: #e5e5e5;
+    --ink-body: #d4d4d4;
+    --ink-muted: #d4d4d4;
+    --card: rgba(255, 255, 255, 0.05);
+    --edge: rgba(255, 255, 255, 0.1);
+    --chip: rgba(255, 255, 255, 0.06);
+    --line: rgba(255, 255, 255, 0.12);
+    --track: rgba(255, 255, 255, 0.15);
+    --thumb: #e5e5e5;
+    --shadow: 0 20px 40px -24px rgba(0, 0, 0, 0.8);
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; height: 100%; overflow: hidden;
+    background: var(--bg); color: var(--ink);
+    font-family: ui-sans-serif, system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  #app { position: fixed; inset: 0; }
+  canvas { display: block; width: 100%; height: 100%; touch-action: none; outline: none; }
+  canvas.can-scoop { cursor: grab; }
+  canvas.holding { cursor: grabbing; }
+  canvas.orbiting { cursor: move; }
+
+  .panel {
+    position: absolute; top: 16px; right: 16px; width: 276px;
+    max-height: calc(100% - 32px); overflow: auto;
+    padding: 16px; border-radius: 24px;
+    background: var(--card); border: 1px solid var(--edge); box-shadow: var(--shadow);
+    -webkit-backdrop-filter: blur(14px) saturate(1.2); backdrop-filter: blur(14px) saturate(1.2);
+    transition: background-color .2s, border-color .2s;
+  }
+  .panel-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .label { margin: 0; font-size: 11px; font-weight: 600; letter-spacing: .1em; text-transform: uppercase; color: var(--ink-muted); }
+  .sub { margin: 2px 0 0; font-size: 12px; color: var(--ink-muted); }
+  .toggle {
+    border: 1px solid var(--line); background: transparent; color: var(--ink-muted);
+    border-radius: 999px; padding: 3px 10px; font: inherit; font-size: 11px; cursor: pointer;
+  }
+  .panel-body { margin-top: 14px; display: flex; flex-direction: column; gap: 16px; }
+  .panel.collapsed .panel-body { display: none; }
+
+  .counts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin: 0; }
+  .counts div { border-radius: 14px; background: var(--chip); border: 1px solid var(--line); padding: 7px 8px 6px; min-width: 0; }
+  .counts dt { font-size: 11px; color: var(--ink-muted); white-space: nowrap; }
+  .counts dd { margin: 2px 0 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 15px; font-variant-numeric: tabular-nums; color: var(--ink-strong); white-space: nowrap; }
+  .counts dd small { font-size: 11px; color: var(--ink-muted); margin-left: 2px; }
+
+  fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+  legend { padding: 0; margin-bottom: 6px; }
+  .presets { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; padding: 3px; border-radius: 16px; background: var(--chip); border: 1px solid var(--line); }
+  .presets label { position: relative; }
+  .presets input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
+  .presets span {
+    display: flex; align-items: center; justify-content: center; gap: 5px;
+    padding: 5px 4px; border-radius: 14px; font-size: 11px; line-height: 1.25; text-align: center; color: var(--ink-muted);
+    min-height: 100%; transition: background-color .15s, color .15s;
+  }
+  .presets span i { width: 9px; height: 9px; border-radius: 50%; flex: none; box-shadow: inset 0 0 0 1px rgba(0,0,0,.15); }
+  .presets input:checked + span { background: var(--card); color: var(--ink-strong); box-shadow: 0 1px 2px rgba(0,0,0,.12); }
+  .presets input:focus-visible + span { outline: 2px solid var(--focus); outline-offset: 1px; }
+
+  .slider { display: block; }
+  .slider .row { display: flex; align-items: baseline; justify-content: space-between; font-size: 13px; margin-bottom: 4px; }
+  .slider .name { color: var(--ink-body); }
+  .slider .en { color: var(--ink-muted); font-size: 11px; margin-left: 4px; }
+  .slider output { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--ink-muted); }
+  input[type='range'] { -webkit-appearance: none; appearance: none; width: 100%; height: 6px; border-radius: 999px; background: var(--track); margin: 6px 0; cursor: pointer; }
+  input[type='range']::-webkit-slider-thumb { -webkit-appearance: none; width: 16px; height: 16px; border-radius: 50%; background: var(--thumb); border: 2px solid var(--bg); box-shadow: 0 1px 3px rgba(0,0,0,.3); }
+  input[type='range']::-moz-range-thumb { width: 14px; height: 14px; border-radius: 50%; background: var(--thumb); border: 2px solid var(--bg); }
+  input[type='range']:focus-visible { outline: 2px solid var(--focus); outline-offset: 4px; }
+
+  .buttons { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; }
+  .btn {
+    border: 1px solid var(--line); background: var(--chip); color: var(--ink-strong);
+    border-radius: 999px; padding: 7px 6px; font: inherit; font-size: 12px; cursor: pointer;
+    transition: background-color .15s;
+  }
+  .btn:hover { background: var(--card); }
+  .btn[aria-pressed='true'] { background: var(--ink-strong); color: var(--bg); border-color: transparent; }
+  .btn:focus-visible, .toggle:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+  .hint {
+    position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%);
+    margin: 0; padding: 6px 14px; border-radius: 999px; white-space: nowrap;
+    font-size: 12px; color: var(--ink-muted); background: var(--card); border: 1px solid var(--edge);
+    -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); pointer-events: none;
+  }
+  .paused {
+    position: absolute; left: 16px; top: 16px; margin: 0; padding: 4px 12px; border-radius: 999px;
+    font-size: 11px; font-weight: 600; letter-spacing: .1em; text-transform: uppercase;
+    color: var(--bg); background: var(--ink-strong);
+  }
+  .fallback { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 24px; text-align: center; }
+  .fallback div { max-width: 420px; padding: 24px; border-radius: 24px; background: var(--card); border: 1px solid var(--edge); box-shadow: var(--shadow); }
+  .fallback h1 { margin: 6px 0 8px; font-size: 18px; font-weight: 600; color: var(--ink-strong); }
+  .fallback p { margin: 0; font-size: 13px; line-height: 1.6; color: var(--ink-body); }
+  [hidden] { display: none !important; }
+
+  @media (max-width: 640px) {
+    .panel { top: auto; bottom: 12px; right: 12px; left: 12px; width: auto; max-height: 62%; padding: 12px 14px; border-radius: 20px; }
+    .hint { display: none; }
+    .paused { left: 12px; top: 12px; }
+  }
+</style>
+</head>
+<body>
+<div id="app">
+  <canvas id="view" tabindex="0" aria-label="유리 수조 3D 장면. 물속을 눌러 물을 뜨고, 끌어 올려 들고, 놓아 떨어뜨립니다. 오른쪽 버튼이나 두 손가락으로 끌면 시점이 돕니다."></canvas>
+
+  <aside class="panel" id="panel" aria-label="조절 패널">
+    <div class="panel-head">
+      <div>
+        <p class="label">Aqua Vessel</p>
+        <p class="sub">WebGPU · WGSL · 실시간 물리</p>
+      </div>
+      <button type="button" class="toggle" id="collapse" aria-expanded="true" aria-controls="panel-body">접기</button>
+    </div>
+    <div class="panel-body" id="panel-body">
+      <dl class="counts" aria-label="상태">
+        <div><dt>들고 있는 물</dt><dd><span id="c-held">0</span><small>mL</small></dd></div>
+        <div><dt>수위</dt><dd><span id="c-level">0</span><small>cm</small></dd></div>
+        <div><dt>공중 물방울</dt><dd id="c-air">0</dd></div>
+      </dl>
+
+      <fieldset>
+        <legend class="label">Lighting</legend>
+        <div class="presets" role="radiogroup">
+          <label><input type="radio" name="preset" value="morning" checked /><span><i style="background:#f4f1e6"></i>Morning Sun</span></label>
+          <label><input type="radio" name="preset" value="golden" /><span><i style="background:#ff9a4d"></i>Golden Hour</span></label>
+          <label><input type="radio" name="preset" value="studio" /><span><i style="background:#ffffff"></i>Studio Clear</span></label>
+        </div>
+      </fieldset>
+
+      <div>
+        <label class="slider"><div class="row"><span><span class="name">점성</span><span class="en">Viscosity</span></span><output id="o-visc">30%</output></div>
+          <input type="range" id="s-visc" min="0" max="100" value="30" /></label>
+        <label class="slider"><div class="row"><span><span class="name">표면장력</span><span class="en">Surface Tension</span></span><output id="o-tension">60%</output></div>
+          <input type="range" id="s-tension" min="0" max="100" value="60" /></label>
+        <label class="slider"><div class="row"><span><span class="name">중력</span><span class="en">Gravity</span></span><output id="o-grav">9.8 m/s²</output></div>
+          <input type="range" id="s-grav" min="0" max="100" value="50" /></label>
+      </div>
+
+      <div class="buttons">
+        <button type="button" class="btn" id="b-pause" aria-pressed="false" title="Space">일시정지</button>
+        <button type="button" class="btn" id="b-reset" title="R">초기화</button>
+      </div>
+    </div>
+  </aside>
+
+  <p class="hint" id="hint">물속을 눌러 뜨기 · 끌어 올려 들기 · 놓아 떨어뜨리기 · 오른쪽 끌기로 회전</p>
+  <p class="paused" id="paused" hidden>일시정지</p>
+
+  <div class="fallback" id="fallback" hidden>
+    <div>
+      <p class="label">Aqua Vessel</p>
+      <h1 id="fallback-title">이 브라우저에서는 WebGPU 를 쓸 수 없습니다</h1>
+      <p id="fallback-text">Chrome·Edge 113 이상 또는 Safari 26 이상에서 열어 주세요.</p>
+    </div>
+  </div>
+</div>
+
+<script type="module">
+/* ════════════════════════════════════════════════════════════════════════════
+ * Aqua Vessel — 유리 수조 물놀이
+ *
+ * 이 파일 한 장이 전부입니다. 외부 스크립트·폰트·이미지·네트워크 요청이 없습니다.
+ *   물결: GPU compute 로 수면 높이장 파동 방정식 (192², 300Hz)
+ *   물방울: 자바스크립트 240Hz. 중심 + 2차 변형 텐서 + 3차 눈물 모드
+ *   렌더: 커스틱 → 바닥 → 물방울 → 수조(레이 트레이싱) → 톤매핑
+ *   단위: 1 = 20cm. 수조 안지름 40cm, 높이 37cm
+ * ════════════════════════════════════════════════════════════════════════════ */
+
+/* ── 테마 ─────────────────────────────────────────────────────────────────── */
+
+const root = document.documentElement;
+const media = matchMedia('(prefers-color-scheme: dark)');
+const hashTheme = new URLSearchParams(location.hash.slice(1)).get('theme');
+const followSystem = root.dataset.theme === 'auto' && !hashTheme;
+function applyTheme(t) { root.dataset.theme = t === 'dark' ? 'dark' : 'light'; }
+applyTheme(hashTheme || (root.dataset.theme === 'auto' ? (media.matches ? 'dark' : 'light') : root.dataset.theme));
+if (followSystem) media.addEventListener('change', (e) => applyTheme(e.matches ? 'dark' : 'light'));
+addEventListener('message', (e) => {
+  if (e.data && e.data.type === 'aqua-vessel:theme') applyTheme(e.data.theme);
+});
+const isDark = () => root.dataset.theme === 'dark';
+
+/* ── 수학 ─────────────────────────────────────────────────────────────────── */
+
+const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const mul = (a, s) => [a[0] * s, a[1] * s, a[2] * s];
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const len = (a) => Math.hypot(a[0], a[1], a[2]);
+const norm = (a) => { const l = len(a) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
+const lerp = (a, b, t) => a + (b - a) * t;
+const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
+
+function perspective(fovy, aspect, near, far) {
+  const f = 1 / Math.tan(fovy / 2), nf = 1 / (near - far);
+  return new Float32Array([f / aspect, 0, 0, 0, 0, f, 0, 0, 0, 0, far * nf, -1, 0, 0, near * far * nf, 0]);
+}
+function lookAt(e, t, u) {
+  const z = norm(sub(e, t)), x = norm(cross(u, z)), y = cross(z, x);
+  return new Float32Array([x[0], y[0], z[0], 0, x[1], y[1], z[1], 0, x[2], y[2], z[2], 0, -dot(x, e), -dot(y, e), -dot(z, e), 1]);
+}
+function mat4mul(a, b) {
+  const o = new Float32Array(16);
+  for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) {
+    let s = 0;
+    for (let k = 0; k < 4; k++) s += a[k * 4 + r] * b[c * 4 + k];
+    o[c * 4 + r] = s;
+  }
+  return o;
+}
+
+/* ── 장면 치수 (셰이더와 같은 값) ─────────────────────────────────────────── */
+
+const RI = 1.0;          // 안쪽 반지름
+const RO = 1.12;         // 바깥 반지름 (유리 두께 2.4cm)
+const YB = -0.15;        // 바깥 바닥 = 스튜디오 바닥
+const YF = 0.0;          // 안쪽 바닥
+const YT = 1.85;         // 테두리 위
+const AREA = Math.PI * RI * RI;
+const LEVEL0 = 1.05;
+const V0 = AREA * LEVEL0;
+const NGRID = 192;       // 수면 격자
+const SIM_DT = 1 / 300;  // 물결 스텝
+const H = 1 / 240;       // 물방울 스텝
+const NB = 6;            // 물방울 몸체 수
+const NS = 250;          // 작은 물방울 수
+const VMIN = 0.0009, VMAX = 0.06;   // 0.0009 ≈ 7mL, 0.06 ≈ 480mL
+const ML = 8000;                    // 1 단위³ = 8L
+
+const settings = { visc: 0.3, tension: 0.6, grav: 0.5, preset: 'morning' };
+const gravity = () => settings.grav * 19.6;
+
+/* ── 조명 ─────────────────────────────────────────────────────────────────── */
+
+const toLin = (hex) => {
+  const n = parseInt(hex.slice(1), 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((c) => { c /= 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; });
+};
+const PRESETS = {
+  morning: { sun: norm([0.55, 0.8, 0.45]), sunCol: [1.0, 0.97, 0.9], sunI: 1.0, tint: [0.92, 0.96, 1.04], softbox: 0 },
+  golden: { sun: norm([-0.78, 0.3, 0.42]), sunCol: [1.0, 0.6, 0.3], sunI: 1.1, tint: [1.06, 0.96, 0.86], softbox: 0 },
+  studio: { sun: norm([0.25, 0.94, 0.25]), sunCol: [1.0, 1.0, 1.0], sunI: 0.9, tint: [1.0, 1.0, 1.0], softbox: 1 },
+};
+const THEMES = {
+  light: { bgTop: '#e4e5e8', bgBottom: '#d2d3d6', floor: '#dadbde' },
+  dark: { bgTop: '#24252a', bgBottom: '#16171a', floor: '#1d1e22' },
+};
+function targetLook() {
+  const p = PRESETS[settings.preset], t = THEMES[isDark() ? 'dark' : 'light'];
+  const tint = (c) => c.map((x, i) => x * lerp(1, p.tint[i], 0.6));
+  return {
+    sun: p.sun, sunCol: p.sunCol, sunI: p.sunI, softbox: p.softbox,
+    bgTop: tint(toLin(t.bgTop)), bgBottom: tint(toLin(t.bgBottom)), floor: tint(toLin(t.floor)),
+  };
+}
+const look = (() => { const t = targetLook(); return { ...t, sun: t.sun.slice(), sunCol: t.sunCol.slice(), bgTop: t.bgTop.slice(), bgBottom: t.bgBottom.slice(), floor: t.floor.slice() }; })();
+
+/* ── 시뮬레이션 상태 ─────────────────────────────────────────────────────── */
+
+let tankV = V0;           // 수조 속 물 부피
+let pending = 0;          // 바닥에 쏟아져 수조로 되돌아갈 부피
+let level = LEVEL0, levelV = 0;   // 보이는 수위 (스프링으로 따라감 → 합쳐질 때 살짝 솟았다 가라앉음)
+let simTime = 0;
+let paused = false;
+const impulses = [];      // 이번 프레임에 수면에 줄 충격 {x, z, s, amp, kind, dx, dz}
+
+const radiusOf = (V) => Math.cbrt((3 * V) / (4 * Math.PI));
+const bodies = Array.from({ length: NB }, (_, i) => ({
+  i, state: 'none', p: [0, 0, 0], v: [0, 0, 0], V: 0, vis: 0, hold: 0, mergeT: 0,
+  S: [0, 0, 0, 0, 0, 0], Sv: [0, 0, 0, 0, 0, 0], q3: 0, q3v: 0, ax: [0, -1, 0],
+}));
+const spray = Array.from({ length: NS }, () => ({ alive: false, p: [0, 0, 0], v: [0, 0, 0], V: 0, r: 0, life: 0 }));
+
+function totalVolume() {
+  let t = tankV + pending;
+  for (const b of bodies) if (b.state !== 'none' && b.state !== 'merge') t += b.V;
+  for (const s of spray) if (s.alive) t += s.V;
+  return t;
+}
+
+function impulse(x, z, s, amp, kind = 0, dx = 0, dz = 0) {
+  if (impulses.length < 32) impulses.push({ x, z, s, amp, kind, dx, dz });
+}
+
+function resetSim() {
+  tankV = V0; pending = 0; level = LEVEL0; levelV = 0;
+  for (const b of bodies) b.state = 'none';
+  for (const s of spray) s.alive = false;
+  impulses.length = 0;
+  hold = null;
+  if (gpu) gpu.resetField = true;
+}
+
+/* ── 물방울 몸체 ─────────────────────────────────────────────────────────── */
+
+// 변형: 2차 모드는 대칭·대각합 0 텐서 S (xx, yy, zz, xy, xz, yz), 3차 모드는 축 ax 를 따르는 눈물 모양 q3.
+// 손에 매달려 있으면 유효 중력(g − 가속도) 쪽으로 늘어나고 아래가 불룩해집니다. 자유낙하에서는 유효 중력이
+// 0 이 되어 둥글게 돌아오며 출렁입니다. 출렁임 진동수는 표면장력·크기(Rayleigh: ω ∝ √(σ/r³)), 감쇠는 점성.
+function stepModes(b, h, gEff, anchored) {
+  const r = radiusOf(b.vis || b.V);
+  const w2 = Math.min(120, (6 + 22 * settings.tension) * Math.sqrt(0.008 / (r * r * r)));
+  const w3 = w2 * 1.9;
+  const gam = 0.6 + settings.visc * 16;
+  const gl = len(gEff);
+  let St = [0, 0, 0, 0, 0, 0], q3t = 0;
+  if (gl > 0.05) {
+    const g = mul(gEff, 1 / gl);
+    const bond = (gl * r * r) / (0.02 + 0.08 * settings.tension);
+    const m = Math.min(0.32, 0.035 * bond);
+    St = [m * (g[0] * g[0] - 1 / 3), m * (g[1] * g[1] - 1 / 3), m * (g[2] * g[2] - 1 / 3), m * g[0] * g[1], m * g[0] * g[2], m * g[1] * g[2]];
+    if (anchored) q3t = Math.min(0.2, m * 0.6);
+    b.ax = norm(add(mul(b.ax, 0.9), mul(g, 0.1)));
+  }
+  for (let k = 0; k < 6; k++) {
+    b.Sv[k] += (-w2 * w2 * (b.S[k] - St[k]) - gam * b.Sv[k]) * h;
+    b.S[k] += b.Sv[k] * h;
+  }
+  const tr = (b.S[0] + b.S[1] + b.S[2]) / 3;
+  for (let k = 0; k < 3; k++) b.S[k] -= tr;
+  for (let k = 0; k < 6; k++) b.S[k] = clamp(b.S[k], -0.4, 0.4);
+  b.q3v += (-w3 * w3 * (b.q3 - q3t) - gam * b.q3v) * h;
+  b.q3 = clamp(b.q3 + b.q3v * h, -0.3, 0.3);
+}
+
+// n 방향으로 납작해지는 출렁임을 줍니다 (부딪힘)
+function kickModes(b, n, amount) {
+  const a = -amount;
+  b.Sv[0] += a * (n[0] * n[0] - 1 / 3); b.Sv[1] += a * (n[1] * n[1] - 1 / 3); b.Sv[2] += a * (n[2] * n[2] - 1 / 3);
+  b.Sv[3] += a * n[0] * n[1]; b.Sv[4] += a * n[0] * n[2]; b.Sv[5] += a * n[1] * n[2];
+}
+
+function spawnSpray(p, v, V) {
+  const s = spray.find((x) => !x.alive);
+  if (!s) { tankV += V; return; }
+  s.alive = true; s.p = p.slice(); s.v = v.slice(); s.V = V; s.r = radiusOf(V); s.life = 0;
+}
+
+// 물방울이 수면에 떨어짐: 동심원 물결 + 작은 물방울 + 부피 반환
+function splashIntoWater(b) {
+  const r = radiusOf(b.V);
+  const speed = len(b.v);
+  const x = b.p[0], z = b.p[2];
+  impulse(x, z, Math.max(r * 1.3, 0.05), -clamp((0.6 + speed * 0.35) * (r / 0.2) * 1.5, 0.2, 2.8));
+  impulse(x, z, Math.max(r * 2.6, 0.1), -clamp(speed * (r / 0.2) * 0.5, 0, 1.2));
+  const n = Math.round(clamp(speed * r * 55 + r * 40, 2, 40));
+  const sprayV = b.V * 0.2;
+  for (let k = 0; k < n; k++) {
+    const a = Math.random() * Math.PI * 2;
+    const c = Math.cos(a), s = Math.sin(a);
+    const up = (0.6 + Math.random() * 1.6) * Math.min(speed, 6) * 0.42 + 0.5;
+    const out = (0.3 + Math.random()) * Math.min(speed, 6) * 0.22 + 0.25;
+    spawnSpray([x + c * r * 0.8, level + 0.02, z + s * r * 0.8], [c * out + b.v[0] * 0.15, up, s * out + b.v[2] * 0.15], sprayV / n);
+  }
+  tankV += b.V - sprayV;
+  b.vis = b.V; b.V = 0; b.state = 'merge'; b.mergeT = 0; b.v = mul(b.v, 0.3);
+}
+
+// 수조 밖 바닥에 떨어짐: 퍼지며 튀고, 부피는 몇 초에 걸쳐 수조로 되돌아갑니다
+function splatOnFloor(b) {
+  const r = radiusOf(b.V);
+  const speed = len(b.v);
+  const n = Math.round(clamp(speed * r * 40 + 4, 4, 24));
+  const sprayV = b.V * 0.15;
+  for (let k = 0; k < n; k++) {
+    const a = Math.random() * Math.PI * 2;
+    const out = (0.5 + Math.random()) * Math.min(speed, 6) * 0.3 + 0.3;
+    spawnSpray([b.p[0], YB + 0.02, b.p[2]], [Math.cos(a) * out, (0.3 + Math.random()) * Math.min(speed, 6) * 0.25, Math.sin(a) * out], sprayV / n);
+  }
+  pending += b.V - sprayV;
+  b.vis = b.V; b.V = 0; b.state = 'merge'; b.mergeT = 0; b.v = [b.v[0] * 0.2, 0, b.v[2] * 0.2];
+}
+
+// 유리 벽·테두리와 부딪힘. 반지름 r 인 공을 밀어내고 법선 방향 속도를 튕깁니다. 부딪힌 법선을 돌려줍니다.
+function collideGlass(p, v, r, e) {
+  const rr = Math.hypot(p[0], p[2]) || 1e-6;
+  const rx = p[0] / rr, rz = p[2] / rr;
+  let n = null;
+  if (p[1] < YT) {
+    if (rr < RI) {
+      if (rr > RI - r) { const k = RI - r; p[0] = rx * k; p[2] = rz * k; n = [-rx, 0, -rz]; }
+    } else if (rr < RO + r) {
+      const k = RO + r; p[0] = rx * k; p[2] = rz * k; n = [rx, 0, rz];
+    }
+  } else if (p[1] < YT + r && rr > RI - r * 0.2 && rr < RO + r * 0.2) {
+    p[1] = YT + r; n = [0, 1, 0];
+  }
+  if (n) {
+    const vn = dot(v, n);
+    if (vn < 0) { v[0] -= n[0] * vn * (1 + e); v[1] -= n[1] * vn * (1 + e); v[2] -= n[2] * vn * (1 + e); }
+    return { n, vn };
+  }
+  return null;
+}
+
+/* ── 들기 (포인터) ───────────────────────────────────────────────────────── */
+
+let hold = null;   // { body, target:[x,y,z], planeP, planeN, lastT, lastTime }
+
+function beadTarget(b, T) {
+  const r = radiusOf(b.V);
+  let x = T[0], z = T[2];
+  const rr = Math.hypot(x, z), lim = RI - r - 0.02;
+  if (rr > lim) { x *= lim / rr; z *= lim / rr; }
+  return [x, level + r * 0.3, z];
+}
+
+function stepBodies(h) {
+  const g = [0, -gravity(), 0];
+  for (const b of bodies) {
+    if (b.state === 'none') continue;
+    const vOld = b.v.slice();
+    let anchored = false;
+    if (b.state === 'gather') {
+      // 물속을 누르고 있는 동안: 누른 시간만큼 부피가 자라고, 그만큼 수조 물이 줄어듭니다
+      b.hold += h;
+      const target = VMIN + (VMAX - VMIN) * (1 - Math.exp(-b.hold / 1.6));
+      const dV = Math.max(0, Math.min(target - b.V, tankV - V0 * 0.5));
+      b.V += dV; tankV -= dV;
+      const B = beadTarget(b, hold.target);
+      for (let a = 0; a < 3; a++) { b.v[a] += (400 * (B[a] - b.p[a]) - 40 * b.v[a]) * h; b.p[a] += b.v[a] * h; }
+      anchored = true;
+    } else if (b.state === 'held') {
+      // 손에 매달림: 무거울수록 늦게 따라오고 크게 흔들립니다
+      const k = 220 / (1 + (6 * b.V) / VMAX), c = 2 * Math.sqrt(k) * 0.45;
+      for (let a = 0; a < 3; a++) { b.v[a] += (k * (hold.target[a] - b.p[a]) - c * b.v[a]) * h; b.p[a] += b.v[a] * h; }
+      const hit = collideGlass(b.p, b.v, radiusOf(b.V), 0.2);
+      if (hit && hit.vn < -0.4) kickModes(b, hit.n, -hit.vn * 0.8);
+      anchored = true;
+    } else if (b.state === 'fall') {
+      const dr = Math.exp(-0.05 * h);
+      for (let a = 0; a < 3; a++) { b.v[a] = (b.v[a] + g[a] * h) * dr; b.p[a] += b.v[a] * h; }
+      const r = radiusOf(b.V);
+      const rr = Math.hypot(b.p[0], b.p[2]);
+      if (rr < RI - r * 0.4 && b.p[1] - r < level && b.p[1] < YT) { splashIntoWater(b); continue; }
+      const hit = collideGlass(b.p, b.v, r, 0.25);
+      if (hit && hit.vn < -0.3) {
+        kickModes(b, hit.n, -hit.vn * 1.2);
+        // 테두리·벽에 세게 맞으면 조금 부서져 튑니다
+        if (hit.vn < -2.5) {
+          const part = b.V * 0.1, n = 6;
+          for (let k = 0; k < n; k++) {
+            const sv = add(mul(hit.n, -hit.vn * (0.3 + Math.random() * 0.4)), [(Math.random() - 0.5) * 1.5, Math.random() * 1.2, (Math.random() - 0.5) * 1.5]);
+            spawnSpray(add(b.p, mul(hit.n, -r * 0.8)), sv, part / n);
+          }
+          b.V -= part;
+        }
+      }
+      if (b.p[1] - r < YB && rr > RO) { splatOnFloor(b); continue; }
+      if (rr > 8 || b.p[1] > 8) { pending += b.V; b.V = 0; b.state = 'none'; continue; }
+    } else if (b.state === 'merge') {
+      b.mergeT += h;
+      for (let a = 0; a < 3; a++) b.p[a] += b.v[a] * h;
+      if (b.mergeT > 0.16) b.state = 'none';
+      continue;
+    }
+    const acc = mul(sub(b.v, vOld), 1 / h);
+    stepModes(b, h, sub(g, acc), anchored);
+  }
+}
+
+function stepSpray(h) {
+  const g = gravity();
+  for (const s of spray) {
+    if (!s.alive) continue;
+    s.life += h;
+    s.v[1] -= g * h;
+    s.p[0] += s.v[0] * h; s.p[1] += s.v[1] * h; s.p[2] += s.v[2] * h;
+    const rr = Math.hypot(s.p[0], s.p[2]);
+    if (rr < RI - s.r && s.p[1] < level && s.p[1] < YT) {
+      // 수면에 떨어져 다시 합쳐짐
+      tankV += s.V; s.alive = false;
+      impulse(s.p[0], s.p[2], 0.04, -clamp(Math.abs(s.v[1]) * (s.r / 0.02) * 0.6, 0.05, 1.2));
+      continue;
+    }
+    collideGlass(s.p, s.v, s.r, 0.3);
+    if (s.p[1] - s.r < YB || s.life > 8 || rr > 8) { pending += s.V; s.alive = false; }
+  }
+}
+
+function step(h) {
+  simTime += h;
+  stepBodies(h);
+  stepSpray(h);
+  // 바닥에 쏟아진 물은 몇 초에 걸쳐 수조로 돌아갑니다 (Reset 없이도 물이 줄지 않게)
+  if (pending > 0) { const m = Math.min(pending, Math.max(pending * 0.8, 0.004) * h); pending -= m; tankV += m; }
+  // 보이는 수위: 살짝 넘쳤다 가라앉는 스프링
+  const target = tankV / AREA;
+  levelV += (60 * (target - level) - 9 * levelV) * h;
+  level += levelV * h;
+}
+
+/* ── 셰이더: 물결 (compute) ─────────────────────────────────────────────── */
+
+const WGSL_SIM = /* wgsl */ `
+struct SimP {
+  n: u32, count: u32, meanDv: f32, p1: u32,   // meanDv: 충격 합을 0 으로 맞추는 값 (원 안 칸 평균)
+  dt: f32, c2: f32, sigma: f32, nu: f32,
+  damp: f32, invdx2: f32, dx: f32, relax: f32,
+};
+@group(0) @binding(0) var<uniform> P: SimP;
+@group(0) @binding(1) var<storage, read_write> Hs: array<f32>;
+@group(0) @binding(2) var<storage, read_write> Vs: array<f32>;
+@group(0) @binding(3) var<storage, read_write> LH: array<f32>;
+@group(0) @binding(4) var<storage, read_write> LV: array<f32>;
+@group(0) @binding(5) var<uniform> IMP: array<vec4f, 64>;
+@group(0) @binding(6) var HT: texture_storage_2d<rgba16float, write>;
+
+fn inside(i: i32, j: i32) -> bool {
+  let n = i32(P.n);
+  if (i < 0 || j < 0 || i >= n || j >= n) { return false; }
+  let x = -1.0 + f32(i) * P.dx;
+  let z = -1.0 + f32(j) * P.dx;
+  return x * x + z * z <= 1.0;
+}
+fn id(i: i32, j: i32) -> u32 { return u32(j) * P.n + u32(i); }
+
+// 벽 밖 이웃은 자기 값으로 (반사 경계 — 물이 벽을 넘지 않고 총량이 보존됩니다)
+fn hN(i: i32, j: i32, c: f32) -> f32 { if (inside(i, j)) { return Hs[id(i, j)]; } return c; }
+fn vN(i: i32, j: i32, c: f32) -> f32 { if (inside(i, j)) { return Vs[id(i, j)]; } return c; }
+fn lN(i: i32, j: i32, c: f32) -> f32 { if (inside(i, j)) { return LH[id(i, j)]; } return c; }
+
+@compute @workgroup_size(8, 8)
+fn csImpulse(@builtin(global_invocation_id) g: vec3u) {
+  let i = i32(g.x); let j = i32(g.y);
+  if (!inside(i, j)) { return; }
+  let x = -1.0 + f32(i) * P.dx;
+  let z = -1.0 + f32(j) * P.dx;
+  var dv = 0.0;
+  for (var k = 0u; k < P.count; k++) {
+    let a = IMP[k * 2u];
+    let b = IMP[k * 2u + 1u];
+    let dx = x - a.x; let dz = z - a.y;
+    let r2 = (dx * dx + dz * dz) / (a.z * a.z);
+    if (r2 > 9.0) { continue; }
+    let e = exp(-r2);
+    if (b.x < 0.5) { dv += a.w * (1.0 - r2) * e; }                     // 멕시코 모자: 가운데 패이고 둘레가 솟음 (합 0)
+    else { dv += a.w * 2.0 * (dx * b.y + dz * b.z) / a.z * e; }         // 쌍극: 앞을 밀고 뒤를 당김 (젓기)
+  }
+  Vs[id(i, j)] += dv - P.meanDv;
+}
+
+@compute @workgroup_size(8, 8)
+fn csLap(@builtin(global_invocation_id) g: vec3u) {
+  let i = i32(g.x); let j = i32(g.y);
+  if (!inside(i, j)) { return; }
+  let c = id(i, j);
+  let h = Hs[c]; let v = Vs[c];
+  LH[c] = (hN(i + 1, j, h) + hN(i - 1, j, h) + hN(i, j + 1, h) + hN(i, j - 1, h) - 4.0 * h) * P.invdx2;
+  LV[c] = (vN(i + 1, j, v) + vN(i - 1, j, v) + vN(i, j + 1, v) + vN(i, j - 1, v) - 4.0 * v) * P.invdx2;
+}
+
+// 파동: c²∇²h (중력파) − σ∇⁴h (표면장력, 잔물결을 빠르게) + ν∇²v (점성)
+@compute @workgroup_size(8, 8)
+fn csStep(@builtin(global_invocation_id) g: vec3u) {
+  let i = i32(g.x); let j = i32(g.y);
+  if (!inside(i, j)) { return; }
+  let c = id(i, j);
+  let l = LH[c];
+  let bih = (lN(i + 1, j, l) + lN(i - 1, j, l) + lN(i, j + 1, l) + lN(i, j - 1, l) - 4.0 * l) * P.invdx2;
+  let acc = P.c2 * l - P.sigma * bih + P.nu * LV[c];
+  let v = (Vs[c] + acc * P.dt) * P.damp;
+  Vs[c] = v;
+  Hs[c] = clamp((Hs[c] + v * P.dt) * P.relax, -0.2, 0.2);
+}
+
+// 그리기용: 높이와 기울기를 텍스처 한 장에 담아 하드웨어 보간으로 한 번에 읽게 합니다
+@compute @workgroup_size(8, 8)
+fn csPack(@builtin(global_invocation_id) g: vec3u) {
+  let i = i32(g.x); let j = i32(g.y);
+  let n = i32(P.n);
+  if (i >= n || j >= n) { return; }
+  var out = vec4f(0.0);
+  if (inside(i, j)) {
+    let h = Hs[id(i, j)];
+    let gx = (hN(i + 1, j, h) - hN(i - 1, j, h)) / (2.0 * P.dx);
+    let gz = (hN(i, j + 1, h) - hN(i, j - 1, h)) / (2.0 * P.dx);
+    out = vec4f(h, gx, gz, 0.0);
+  }
+  textureStore(HT, vec2i(i, j), out);
+}
+`;
+
+/* ── 셰이더: 그리기 ──────────────────────────────────────────────────────── */
+
+const WGSL = /* wgsl */ `
+struct Frame {
+  viewProj: mat4x4f,
+  view: mat4x4f,
+  camPos: vec4f,     // w 시간
+  sun: vec4f,        // xyz 해 방향(해 쪽), w 세기
+  sunCol: vec4f,     // w 소프트박스
+  bgTop: vec4f,
+  bgBottom: vec4f,
+  floorCol: vec4f,
+  waterAbs: vec4f,
+  waterScat: vec4f,
+  screen: vec4f,
+  params: vec4f,     // x 수위, y 격자 n, z 다크, w tan(fov/2)
+};
+struct Drop { pos: vec4f, sA: vec4f, sB: vec4f, ax: vec4f, vel: vec4f };
+
+@group(0) @binding(0) var<uniform> F: Frame;
+@group(0) @binding(1) var samp: sampler;
+@group(0) @binding(2) var sceneTex: texture_2d<f32>;
+@group(0) @binding(3) var causticTex: texture_2d<f32>;
+@group(1) @binding(0) var hTex: texture_2d<f32>;   // r 높이, g ∂h/∂x, b ∂h/∂z
+@group(1) @binding(1) var<storage, read> drops: array<Drop>;
+
+const RI = 1.0;
+const RO = 1.12;
+const YB = -0.15;
+const YF = 0.0;
+const YT = 1.85;
+const GLASS_ABS = vec3f(0.10, 0.035, 0.07);
+
+struct VOut {
+  @builtin(position) clip: vec4f,
+  @location(0) wpos: vec3f,
+  @location(1) nrm: vec3f,
+  @location(2) @interpolate(flat) id: u32,
+};
+
+// ── 공통 ──
+fn bgColor(uv: vec2f) -> vec3f {
+  var c = mix(F.bgTop.rgb, F.bgBottom.rgb, smoothstep(0.0, 1.0, uv.y));
+  let q = vec2f((uv.x - 0.5) * F.screen.x / F.screen.y, uv.y - 0.35);
+  c += F.bgTop.rgb * 0.08 * exp(-dot(q, q) * 3.0);
+  return c;
+}
+
+fn env(d: vec3f) -> vec3f {
+  let t = clamp(d.y * 0.5 + 0.5, 0.0, 1.0);
+  var c = mix(F.floorCol.rgb * 0.75, F.bgTop.rgb * 1.08, smoothstep(0.35, 0.75, t));
+  let L = F.sun.xyz;
+  let k = max(dot(d, L), 0.0);
+  c += F.sunCol.rgb * (pow(k, 1200.0) * 14.0 + pow(k, 40.0) * 0.5 + pow(k, 6.0) * 0.08) * F.sun.w;
+  if (F.sunCol.w > 0.5) {
+    // 스튜디오: 사각 소프트박스 두 개
+    let kx = normalize(cross(L, vec3f(0.0, 0.0, 1.0)));
+    let ky = cross(kx, L);
+    let dl = dot(d, L);
+    let q = vec2f(dot(d, kx), dot(d, ky)) / max(dl, 0.05);
+    c += vec3f(1.0) * smoothstep(0.5, 0.4, abs(q.x)) * smoothstep(0.32, 0.24, abs(q.y)) * step(0.0, dl) * 2.2;
+    let L2 = normalize(vec3f(-0.8, 0.35, -0.5));
+    c += vec3f(0.9, 0.95, 1.0) * pow(max(dot(d, L2), 0.0), 30.0) * 1.4;
+  }
+  return c;
+}
+
+fn ggx(n: vec3f, v: vec3f, l: vec3f, rough: f32) -> f32 {
+  let h = normalize(v + l);
+  let nh = max(dot(n, h), 0.0);
+  let nl = max(dot(n, l), 0.0);
+  let nv = max(dot(n, v), 0.001);
+  let a = max(rough * rough, 0.001);
+  let a2 = a * a;
+  let d = nh * nh * (a2 - 1.0) + 1.0;
+  let D = a2 / (3.14159 * d * d);
+  let k = a * 0.5;
+  let G = (nl / (nl * (1.0 - k) + k)) * (nv / (nv * (1.0 - k) + k));
+  return min(D * G * 0.25 / nv, 40.0);
+}
+fn schlick(c: f32, f0: f32) -> f32 { return f0 + (1.0 - f0) * pow(1.0 - clamp(c, 0.0, 1.0), 5.0); }
+
+fn cylHit(p: vec3f, d: vec3f, R: f32) -> vec2f {
+  let a = d.x * d.x + d.z * d.z;
+  let b = p.x * d.x + p.z * d.z;
+  let c = p.x * p.x + p.z * p.z - R * R;
+  if (a < 1e-8) {
+    if (c < 0.0) { return vec2f(-1e9, 1e9); }
+    return vec2f(1e9, -1e9);
+  }
+  let disc = b * b - a * c;
+  if (disc < 0.0) { return vec2f(1e9, -1e9); }
+  let s = sqrt(disc);
+  return vec2f((-b - s) / a, (-b + s) / a);
+}
+// p 에서 d 로 나아갈 때 반지름 R, 높이 [y0, y1] 원기둥 안을 지나는 길이
+fn cylSeg(p: vec3f, d: vec3f, R: f32, y0: f32, y1: f32) -> f32 {
+  let c = cylHit(p, d, R);
+  var ta = max(c.x, 0.0);
+  var tb = c.y;
+  if (tb <= ta) { return 0.0; }
+  if (abs(d.y) > 1e-5) {
+    let t0 = (y0 - p.y) / d.y;
+    let t1 = (y1 - p.y) / d.y;
+    ta = max(ta, min(t0, t1));
+    tb = min(tb, max(t0, t1));
+  } else if (p.y < y0 || p.y > y1) { return 0.0; }
+  return max(tb - ta, 0.0);
+}
+
+// ── 수면 높이장 ──
+fn hSample(xz0: vec2f) -> vec4f {
+  // 벽 바깥 칸은 비어 있으므로 벽 바로 안쪽 값을 씁니다 (벽에서 본 수면과 높이장이 어긋나지 않게)
+  var xz = xz0;
+  let r = length(xz);
+  if (r > 0.985) { xz *= 0.985 / r; }
+  let n = F.params.y;
+  let uv = ((xz + 1.0) * 0.5 * (n - 1.0) + 0.5) / n;
+  return textureSampleLevel(hTex, samp, uv, 0.0);
+}
+fn hAt(xz: vec2f) -> f32 { return hSample(xz).r; }
+fn surfY(xz: vec2f) -> f32 { return F.params.x + hSample(xz).r; }
+fn surfN(xz: vec2f) -> vec3f { let s = hSample(xz); return normalize(vec3f(-s.g, 1.0, -s.b)); }
+// 광선이 수면을 지나는 첫 지점 (얇은 띠 안에서 걸음 + 이분법).
+// below = 물속에서 출발. 수면에 막 닿은 직후의 위치 오차로 반대편에 있다고 잘못 읽지 않게, 출발 쪽 부호를 정해 둡니다.
+fn marchSurf(p: vec3f, d: vec3f, tmax: f32, below: bool) -> f32 {
+  let lv = F.params.x;
+  let A = 0.21;   // 높이장 제한(±0.2)보다 조금 넓게
+  var ta = 0.0;
+  var tb = tmax;
+  if (abs(d.y) > 1e-5) {
+    let t1 = (lv + A - p.y) / d.y;
+    let t2 = (lv - A - p.y) / d.y;
+    ta = max(ta, min(t1, t2));
+    tb = min(tb, max(t1, t2));
+  } else if (abs(p.y - lv) > A) { return -1.0; }
+  if (tb <= ta) { return -1.0; }
+  let q0 = p + d * ta;
+  var fPrev = q0.y - surfY(q0.xz);
+  if (below) { fPrev = min(fPrev, -1e-6); } else { fPrev = max(fPrev, 1e-6); }
+  var tPrev = ta;
+  let STEPS = 16;
+  for (var k = 1; k <= STEPS; k++) {
+    let t = mix(ta, tb, f32(k) / f32(STEPS));
+    let q = p + d * t;
+    let f = q.y - surfY(q.xz);
+    if ((f < 0.0) != (fPrev < 0.0)) {
+      var lo = tPrev;
+      var hi = t;
+      var flo = fPrev;
+      for (var m = 0; m < 5; m++) {
+        let mid = 0.5 * (lo + hi);
+        let qm = p + d * mid;
+        let fm = qm.y - surfY(qm.xz);
+        if ((fm < 0.0) == (flo < 0.0)) { lo = mid; flo = fm; } else { hi = mid; }
+      }
+      return 0.5 * (lo + hi);
+    }
+    tPrev = t;
+    fPrev = f;
+  }
+  return -1.0;
+}
+
+// ── 바닥 ──
+fn caustic(xz: vec2f) -> f32 { return textureSampleLevel(causticTex, samp, xz / 2.2 + 0.5, 0.0).r; }
+
+// 수조 안 바닥 (유리 바닥 너머 스튜디오 바닥): 수면을 지나 모인 커스틱이 비칩니다
+fn innerFloor(p: vec3f) -> vec3f {
+  let L = F.sun.xyz;
+  let depth = max(F.params.x - YF, 0.0);
+  let sunT = exp(-F.waterAbs.rgb * depth / max(L.y, 0.2));
+  // 옆 유리로도 해빛이 들어오므로 바닥은 늘 어느 정도 밝고, 수면이 모은 커스틱이 그 위에 일렁입니다
+  let c = caustic(p.xz);
+  let lit = vec3f(0.42) + F.sunCol.rgb * F.sun.w * sunT * (0.55 + 0.45 * c) * max(L.y, 0.3) * 1.1;
+  return F.floorCol.rgb * vec3f(0.92, 0.97, 0.96) * lit;
+}
+
+// 스튜디오 바닥: 해 쪽으로 광선을 쏘아 유리·물·물방울을 얼마나 지나는지로 그림자와 커스틱을 정합니다
+fn floorLight(p: vec3f) -> vec3f {
+  let L = F.sun.xyz;
+  var tr = vec3f(1.0);
+  let lenO = cylSeg(p, L, RO, YB, YT);
+  if (lenO > 0.0) {
+    let lenI = cylSeg(p, L, RI, YF, YT);
+    let lenW = cylSeg(p, L, RI, YF, F.params.x);
+    let glass = max(lenO - lenI, 0.0);
+    tr = vec3f(0.86) * exp(-GLASS_ABS * glass * 4.0) * exp(-F.waterAbs.rgb * lenW);
+    if (lenW > 0.0) {
+      let t = (F.params.x * 0.5 - p.y) / L.y;
+      let q = p + L * t;
+      if (dot(q.xz, q.xz) < RI * RI) { tr *= mix(1.0, caustic(q.xz), 0.85); }
+      else { tr *= 0.6; }
+    }
+    // 두꺼운 벽을 비스듬히 지나는 빛은 꺾여 나가 어두운 테두리가 생깁니다
+    tr *= 1.0 - smoothstep(0.25, 0.6, glass) * 0.6;
+  }
+  for (var k = 0u; k < 6u; k++) {
+    let b = drops[k];
+    let r = b.pos.w;
+    if (r <= 0.0) { continue; }
+    let oc = b.pos.xyz - p;
+    let t = dot(oc, L);
+    if (t <= 0.0) { continue; }
+    let dd = length(oc - L * t);
+    // 물방울 그림자: 테두리는 어둡고 가운데는 렌즈처럼 빛이 모입니다
+    let ring = smoothstep(r * 1.15, r * 0.6, dd);
+    let core = smoothstep(r * 0.45, 0.0, dd);
+    tr *= 1.0 - ring * 0.45 + core * 0.9;
+  }
+  return tr;
+}
+
+fn studioFloor(p: vec3f, uv: vec2f) -> vec3f {
+  let r = length(p.xz);
+  let ao = 1.0 - 0.32 * exp(-pow(max(r - RO, 0.0), 2.0) / 0.012) * step(RO, r + 0.001);
+  let lit = 0.55 + 0.45 * F.sunCol.rgb * F.sun.w * floorLight(p) * smoothstep(0.0, 0.25, F.sun.y);
+  let col = F.floorCol.rgb * lit * ao;
+  return mix(col, bgColor(uv), smoothstep(3.5, 9.0, r));
+}
+
+// ── 화면 ──
+fn sampleScene(q: vec3f) -> vec4f {
+  let c = F.viewProj * vec4f(q, 1.0);
+  if (c.w <= 1e-3) { return vec4f(-1.0); }
+  let uv = vec2f(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5);
+  if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) { return vec4f(-1.0); }
+  return textureSampleLevel(sceneTex, samp, uv, 0.0);
+}
+// 수조를 빠져나간 광선이 만나는 것: 이미 그린 화면(바닥·배경·물방울)에서 읽습니다
+fn behind(p: vec3f, d: vec3f) -> vec3f {
+  // 바닥에 닿으면 그 점, 아니면 먼 배경 쪽 점을 화면에 투영해 읽습니다
+  var t = 14.0;
+  if (d.y < -1e-3) { t = min((YB - p.y) / d.y, 14.0); }
+  let s = sampleScene(p + d * t);
+  if (s.x < 0.0) { return env(d); }
+  return s.rgb;
+}
+
+struct FOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
+@vertex fn vsFull(@builtin(vertex_index) i: u32) -> FOut {
+  var p = array<vec2f, 3>(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));
+  var o: FOut;
+  o.pos = vec4f(p[i], 0.0, 1.0);
+  o.uv = vec2f(p[i].x * 0.5 + 0.5, 0.5 - p[i].y * 0.5);
+  return o;
+}
+@fragment fn fsBg(o: FOut) -> @location(0) vec4f { return vec4f(bgColor(o.uv), 0.0); }
+@fragment fn fsBlit(o: FOut) -> @location(0) vec4f {
+  return vec4f(textureSampleLevel(sceneTex, samp, o.pos.xy * F.screen.zw, 0.0).rgb, 0.0);
+}
+fn softClip(c: vec3f) -> vec3f {
+  let k = 0.8;
+  let over = max(c - vec3f(k), vec3f(0.0));
+  return min(c, vec3f(k)) + (1.0 - k) * (1.0 - exp(-over / (1.0 - k)));
+}
+fn toSrgb(c: vec3f) -> vec3f {
+  let lo = c * 12.92;
+  let hi = 1.055 * pow(max(c, vec3f(0.0)), vec3f(1.0 / 2.4)) - 0.055;
+  return select(hi, lo, c <= vec3f(0.0031308));
+}
+@fragment fn fsPost(o: FOut) -> @location(0) vec4f {
+  let c = textureSampleLevel(sceneTex, samp, o.uv, 0.0).rgb;
+  var s = toSrgb(softClip(max(c, vec3f(0.0))));
+  let n = fract(sin(dot(o.pos.xy, vec2f(12.9898, 78.233))) * 43758.5453);
+  s += (n - 0.5) / 255.0;
+  return vec4f(s, 1.0);
+}
+
+// ── 커스틱: 수면 격자를 해빛 굴절 방향으로 바닥에 투영하고, 넓이가 줄어든 만큼 밝게 더합니다 ──
+struct COut { @builtin(position) pos: vec4f, @location(0) q: vec3f, @location(1) q0: vec3f };
+@vertex fn vsCaustic(@location(0) xz: vec2f) -> COut {
+  let lv = F.params.x;
+  let inc = -F.sun.xyz;
+  let n = surfN(xz);
+  let P = vec3f(xz.x, lv + hAt(xz), xz.y);
+  let d = refract(inc, n, 1.0 / 1.33);
+  let d0 = refract(inc, vec3f(0.0, 1.0, 0.0), 1.0 / 1.33);
+  let Q = P + d * ((P.y - YF) / max(-d.y, 0.05));
+  let Q0 = vec3f(xz.x, lv, xz.y) + d0 * ((lv - YF) / max(-d0.y, 0.05));
+  var o: COut;
+  o.pos = vec4f(Q.x / 1.1, -Q.z / 1.1, 0.0, 1.0);
+  o.q = Q;
+  o.q0 = Q0;
+  return o;
+}
+@fragment fn fsCaustic(c: COut) -> @location(0) vec4f {
+  let a0 = length(cross(dpdx(c.q0), dpdy(c.q0)));
+  let a1 = length(cross(dpdx(c.q), dpdy(c.q)));
+  let k = min(a0 / max(a1, 1e-9), 6.0);
+  return vec4f(k, 0.0, 0.0, 1.0);
+}
+
+// ── 바닥 ──
+@vertex fn vsFloor(@location(0) pos: vec3f) -> VOut {
+  var o: VOut;
+  o.clip = F.viewProj * vec4f(pos, 1.0);
+  o.wpos = pos;
+  o.nrm = vec3f(0.0, 1.0, 0.0);
+  return o;
+}
+@fragment fn fsFloor(v: VOut) -> @location(0) vec4f {
+  return vec4f(studioFloor(v.wpos, v.clip.xy * F.screen.zw), 0.0);
+}
+
+// ── 물방울 ──
+fn shapeR(d: Drop, n: vec3f) -> f32 {
+  let Sn = vec3f(
+    d.sA.x * n.x + d.sA.w * n.y + d.sB.x * n.z,
+    d.sA.w * n.x + d.sA.y * n.y + d.sB.y * n.z,
+    d.sB.x * n.x + d.sB.y * n.y + d.sA.z * n.z);
+  let c = dot(n, d.ax.xyz);
+  return 1.0 + dot(n, Sn) + d.sB.z * 0.5 * (5.0 * c * c * c - 3.0 * c);
+}
+fn dropPos(d: Drop, n: vec3f) -> vec3f {
+  var p = n * shapeR(d, n);
+  p += d.vel.xyz * dot(n, d.vel.xyz) * d.vel.w;
+  return d.pos.xyz + p * d.pos.w;
+}
+@vertex fn vsDrop(@location(0) n: vec3f, @builtin(instance_index) ii: u32) -> VOut {
+  let d = drops[ii];
+  var o: VOut;
+  if (d.pos.w <= 0.0) {
+    o.clip = vec4f(2.0, 2.0, 2.0, 1.0);
+    return o;
+  }
+  var a = vec3f(0.0, 1.0, 0.0);
+  if (abs(n.y) > 0.9) { a = vec3f(1.0, 0.0, 0.0); }
+  let t1 = normalize(cross(n, a));
+  let t2 = cross(n, t1);
+  let e = 0.02;
+  let p0 = dropPos(d, n);
+  let p1 = dropPos(d, normalize(n + t1 * e));
+  let p2 = dropPos(d, normalize(n + t2 * e));
+  var nr = normalize(cross(p1 - p0, p2 - p0));
+  if (dot(nr, n) < 0.0) { nr = -nr; }
+  o.clip = F.viewProj * vec4f(p0, 1.0);
+  o.wpos = p0;
+  o.nrm = nr;
+  o.id = ii;
+  return o;
+}
+@fragment fn fsDrop(v: VOut) -> @location(0) vec4f {
+  let d = drops[v.id];
+  let N = normalize(v.nrm);
+  let V = normalize(F.camPos.xyz - v.wpos);
+  let nv = max(dot(N, V), 0.0);
+  let r = d.pos.w;
+  let thick = 2.0 * r * max(nv, 0.08);
+  // 물방울은 볼록렌즈: 뒤가 작고 뒤집혀 비칩니다
+  let nView = (F.view * vec4f(N, 0.0)).xyz;
+  let dist = length(F.camPos.xyz - v.wpos);
+  let rs = r / (dist * F.params.w) * 0.5;
+  let uv = v.clip.xy * F.screen.zw;
+  let off = vec2f(-nView.x, nView.y) * rs * 1.4;
+  let b0 = textureSampleLevel(sceneTex, samp, uv + off, 0.0).r;
+  let b1 = textureSampleLevel(sceneTex, samp, uv + off * 1.05, 0.0).g;
+  let b2 = textureSampleLevel(sceneTex, samp, uv + off * 1.1, 0.0).b;
+  let behindC = vec3f(b0, b1, b2) * exp(-F.waterAbs.rgb * thick);
+  let L = F.sun.xyz;
+  let sunC = F.sunCol.rgb * F.sun.w;
+  let scat = F.waterScat.rgb * (0.3 + 0.7 * sunC) * (1.0 - exp(-thick * 3.0)) * 0.5;
+  let fr = schlick(nv, 0.02);
+  let refl = env(reflect(-V, N));
+  let spec = ggx(N, V, L, 0.035) * 1.2 + ggx(N, V, L, 0.15) * 0.25;
+  let rim = F.waterScat.rgb * pow(1.0 - nv, 3.0) * 0.35;
+  let col = mix(behindC + scat + rim, refl, fr) + sunC * spec;
+  return vec4f(col, 1.0);
+}
+
+// ── 수조: 유리·공기·물을 지나는 광선을 따라갑니다 ──
+fn hitBodies(p: vec3f, d: vec3f, tmax: f32) -> f32 {
+  var best = -1.0;
+  var bt = tmax;
+  for (var k = 0u; k < 6u; k++) {
+    let b = drops[k];
+    let r = b.pos.w * 1.35;
+    if (r <= 0.0) { continue; }
+    let oc = p - b.pos.xyz;
+    let bb = dot(oc, d);
+    let cc = dot(oc, oc) - r * r;
+    let disc = bb * bb - cc;
+    if (disc <= 0.0) { continue; }
+    let t = -bb - sqrt(disc);
+    if (t > 0.0 && t < bt) { bt = t; best = t; }
+  }
+  return best;
+}
+
+fn waterScatter(len: f32) -> vec3f {
+  let s = 1.0 - exp(-len * 1.4);
+  return F.waterScat.rgb * (0.35 + 0.65 * F.sunCol.rgb * F.sun.w) * s * 0.55;
+}
+
+fn traceTank(ro: vec3f, rd: vec3f) -> vec3f {
+  var d = rd;
+  var col = vec3f(0.0);
+  var thr = vec3f(1.0);
+  let L = F.sun.xyz;
+  let sunC = F.sunCol.rgb * F.sun.w;
+  // 바깥 원기둥 옆면 또는 위 뚜껑 자리
+  var t0 = 1e9;
+  var top = false;
+  let co = cylHit(ro, d, RO);
+  if (co.x > 0.0) {
+    let y = ro.y + d.y * co.x;
+    if (y >= YB && y <= YT) { t0 = co.x; }
+  }
+  if (t0 > 1e8 && d.y < 0.0) {
+    let tc = (YT - ro.y) / d.y;
+    let pc = ro + d * tc;
+    if (tc > 0.0 && dot(pc.xz, pc.xz) <= RO * RO) { t0 = tc; top = true; }
+  }
+  if (t0 > 1e8) { return behind(ro, d); }
+  var p = ro + d * t0;
+  var med = 2;   // 0 안쪽 공기, 1 물, 2 유리
+  if (top && dot(p.xz, p.xz) < RI * RI) {
+    med = 0;
+  } else {
+    var n = vec3f(0.0, 1.0, 0.0);
+    if (!top) { n = normalize(vec3f(p.x, 0.0, p.z)); }
+    let f = schlick(-dot(d, n), 0.04);
+    col += thr * f * env(reflect(d, n)) + thr * sunC * ggx(n, -d, L, 0.02) * f * 2.0;
+    thr *= 1.0 - f;
+    d = refract(d, n, 1.0 / 1.5);
+  }
+  for (var ev = 0; ev < 8; ev++) {
+    p += d * 1e-4;
+    if (med == 2) {
+      var tB = 1e9;
+      var kind = 0;
+      let ci = cylHit(p, d, RI);
+      if (ci.x > 1e-4) {
+        let y = p.y + d.y * ci.x;
+        if (y >= YF && y <= YT) { tB = ci.x; kind = 1; }
+      }
+      let co2 = cylHit(p, d, RO);
+      if (co2.y > 1e-4 && co2.y < tB) {
+        let y = p.y + d.y * co2.y;
+        if (y >= YB && y <= YT) { tB = co2.y; kind = 2; }
+      }
+      if (d.y > 0.0) {
+        let t = (YT - p.y) / d.y;
+        if (t > 1e-4 && t < tB) { tB = t; kind = 3; }
+        if (p.y < YF) {
+          let t5 = (YF - p.y) / d.y;
+          let q = p + d * t5;
+          if (t5 > 1e-4 && t5 < tB && dot(q.xz, q.xz) < RI * RI) { tB = t5; kind = 5; }
+        }
+      }
+      if (d.y < 0.0) {
+        let t = (YB - p.y) / d.y;
+        if (t > 1e-4 && t < tB) { tB = t; kind = 4; }
+      }
+      if (kind == 0) { break; }
+      thr *= exp(-GLASS_ABS * tB);
+      p += d * tB;
+      if (kind == 4) {
+        // 유리 바닥 아래 스튜디오 바닥: 벽 밑이면 이미 그린 바닥을, 안쪽이면 수조 바닥 밝기를 씁니다
+        if (dot(p.xz, p.xz) > RI * RI) {
+          let s = sampleScene(p);
+          if (s.x >= 0.0) { return col + thr * s.rgb; }
+        }
+        return col + thr * innerFloor(p);
+      }
+      if (kind == 2 || kind == 3) {
+        var nn = vec3f(0.0, 1.0, 0.0);
+        if (kind == 2) { nn = normalize(vec3f(p.x, 0.0, p.z)); }
+        let r = refract(d, -nn, 1.5);
+        if (dot(r, r) < 1e-6) { d = reflect(d, -nn); continue; }
+        return col + thr * behind(p, r);
+      }
+      var N = vec3f(0.0, -1.0, 0.0);
+      if (kind == 1) { N = normalize(vec3f(p.x, 0.0, p.z)); }
+      let water = p.y < surfY(p.xz);
+      let r = refract(d, N, select(1.5, 1.5 / 1.33, water));
+      if (dot(r, r) < 1e-6) { d = reflect(d, N); continue; }
+      d = r;
+      med = select(0, 1, water);
+      continue;
+    }
+    if (med == 0) {
+      var tB = 1e9;
+      var kind = 0;
+      let ci = cylHit(p, d, RI);
+      if (ci.y > 1e-4) { tB = ci.y; kind = 1; }
+      if (d.y > 0.0) {
+        let t = (YT - p.y) / d.y;
+        if (t > 0.0 && t < tB) { tB = t; kind = 2; }
+      }
+      let ts = marchSurf(p, d, min(tB, 8.0), false);
+      if (ts > 0.0 && ts < tB) { tB = ts; kind = 3; }
+      // 수조 안 공중의 물방울은 이미 그려 둔 화면에서 읽습니다
+      let tb = hitBodies(p, d, tB);
+      if (tb > 0.0) {
+        let s = sampleScene(p + d * tb);
+        if (s.a > 0.3) { return col + thr * s.rgb; }
+      }
+      if (kind == 0) { break; }
+      p += d * tB;
+      if (kind == 2) { return col + thr * behind(p, d); }
+      if (kind == 1) {
+        let N = -normalize(vec3f(p.x, 0.0, p.z));
+        let r = refract(d, N, 1.0 / 1.5);
+        if (dot(r, r) < 1e-6) { d = reflect(d, N); continue; }
+        d = r;
+        med = 2;
+        continue;
+      }
+      // 위에서 수면에 닿음: 반사 + 굴절
+      let N = surfN(p.xz);
+      let f = schlick(-dot(d, N), 0.02);
+      col += thr * f * env(reflect(d, N)) + thr * sunC * ggx(N, -d, L, 0.03) * f * 2.5;
+      thr *= 1.0 - f;
+      d = refract(d, N, 1.0 / 1.33);
+      med = 1;
+      continue;
+    }
+    // 물속: 지난 길이만큼 청록으로 흡수되고 해빛이 흩어집니다
+    var tB = 1e9;
+    var kind = 0;
+    let ci = cylHit(p, d, RI);
+    if (ci.y > 1e-4) { tB = ci.y; kind = 1; }
+    if (d.y < 0.0) {
+      let t = (YF - p.y) / d.y;
+      if (t > 1e-4 && t < tB) { tB = t; kind = 2; }
+    }
+    let ts = marchSurf(p, d, min(tB, 8.0), true);
+    if (ts > 0.0 && ts < tB) { tB = ts; kind = 3; }
+    if (kind == 0) { break; }
+    col += thr * waterScatter(tB);
+    thr *= exp(-F.waterAbs.rgb * tB);
+    p += d * tB;
+    if (kind == 2) { return col + thr * innerFloor(p); }
+    if (kind == 1) {
+      let N = -normalize(vec3f(p.x, 0.0, p.z));
+      let r = refract(d, N, 1.33 / 1.5);
+      if (dot(r, r) < 1e-6) { d = reflect(d, N); continue; }
+      d = r;
+      med = 2;
+      continue;
+    }
+    // 아래에서 수면: 넘으면 전반사
+    let N = -surfN(p.xz);
+    let r = refract(d, N, 1.33);
+    if (dot(r, r) < 1e-6) { d = reflect(d, N); continue; }
+    thr *= 1.0 - schlick(-dot(d, N), 0.02);
+    d = r;
+    med = 0;
+  }
+  return col + thr * env(d);
+}
+
+@vertex fn vsTank(@location(0) pos: vec3f) -> VOut {
+  var o: VOut;
+  o.clip = F.viewProj * vec4f(pos, 1.0);
+  o.wpos = pos;
+  return o;
+}
+@fragment fn fsTank(v: VOut) -> @location(0) vec4f {
+  let ro = F.camPos.xyz;
+  let rd = normalize(v.wpos - ro);
+  return vec4f(traceTank(ro, rd), 0.0);
+}
+`;
+
+/* ── 메시 ─────────────────────────────────────────────────────────────────── */
+
+function buildSphere(SL = 40, ST = 28) {
+  const v = [], idx = [];
+  for (let i = 0; i <= ST; i++) {
+    const phi = (i / ST) * Math.PI;
+    for (let j = 0; j <= SL; j++) {
+      const th = (j / SL) * Math.PI * 2;
+      v.push(Math.sin(phi) * Math.cos(th), Math.cos(phi), Math.sin(phi) * Math.sin(th));
+    }
+  }
+  for (let i = 0; i < ST; i++) for (let j = 0; j < SL; j++) {
+    const a = i * (SL + 1) + j, b = a + 1, c = a + SL + 1, d = c + 1;
+    idx.push(a, b, c, b, d, c);
+  }
+  return { data: new Float32Array(v), index: new Uint32Array(idx) };
+}
+
+// 수조 대역 메시: 바깥 원기둥 옆면 + 위 뚜껑. 이 면에서 광선 추적을 시작합니다
+function buildTankProxy(SEG = 96) {
+  const R = RO * 1.004, v = [], idx = [];
+  for (let j = 0; j <= SEG; j++) {
+    const th = (j / SEG) * Math.PI * 2;
+    v.push(R * Math.cos(th), YB, R * Math.sin(th), R * Math.cos(th), YT + 0.004, R * Math.sin(th));
+  }
+  for (let j = 0; j < SEG; j++) {
+    const a = j * 2, b = (j + 1) * 2, c = a + 1, d = b + 1;
+    idx.push(a, c, b, b, c, d);
+  }
+  const center = v.length / 3;
+  v.push(0, YT + 0.004, 0);
+  for (let j = 0; j < SEG; j++) idx.push(center, (j + 1) * 2 + 1, j * 2 + 1);
+  return { data: new Float32Array(v), index: new Uint32Array(idx) };
+}
+
+function buildCausticGrid(NC = 160) {
+  const v = [], idx = [];
+  // 원 밖까지 조금 넓게 덮습니다 (원 밖은 높이 0 인 평평한 물로 읽혀 경계가 톱니처럼 깨지지 않습니다)
+  for (let j = 0; j < NC; j++) for (let i = 0; i < NC; i++) v.push(-1.1 + (2.2 * i) / (NC - 1), -1.1 + (2.2 * j) / (NC - 1));
+  for (let j = 0; j < NC - 1; j++) for (let i = 0; i < NC - 1; i++) {
+    const a = j * NC + i, b = a + 1, c = a + NC, d = c + 1;
+    idx.push(a, b, c, b, d, c);
+  }
+  return { data: new Float32Array(v), index: new Uint32Array(idx) };
+}
+
+/* ── WebGPU ───────────────────────────────────────────────────────────────── */
+
+const canvas = document.getElementById('view');
+const MSAA = 4;
+const HDR = 'rgba16float';
+const CAUSTIC_SIZE = 512;
+let gpu = null;
+let lostOnce = false;
+
+async function initGPU() {
+  if (!navigator.gpu) throw Object.assign(new Error('no-webgpu'), { code: 'no-webgpu' });
+  const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+  if (!adapter) throw Object.assign(new Error('no-adapter'), { code: 'no-adapter' });
+  const device = await adapter.requestDevice();
+  device.addEventListener('uncapturederror', (e) => console.error('[aqua-vessel]', e.error.message));
+  const ctx = canvas.getContext('webgpu');
+  const format = navigator.gpu.getPreferredCanvasFormat();
+  ctx.configure({ device, format, alphaMode: 'opaque' });
+
+  const compile = async (code, label) => {
+    const m = device.createShaderModule({ code, label });
+    const info = await m.getCompilationInfo();
+    for (const x of info.messages) console[x.type === 'error' ? 'error' : 'warn'](`[aqua-vessel] ${label} ${x.type} ${x.lineNum}:${x.linePos} ${x.message}`);
+    if (info.messages.some((x) => x.type === 'error')) throw Object.assign(new Error('wgsl'), { code: 'wgsl' });
+    return m;
+  };
+  const module = await compile(WGSL, 'render');
+  const simModule = await compile(WGSL_SIM, 'sim');
+
+  const U = GPUBufferUsage, T = GPUTextureUsage, S = GPUShaderStage;
+  const buffer = (data, usage) => {
+    const b = device.createBuffer({ size: Math.max(16, Math.ceil(data.byteLength / 4) * 4), usage: usage | U.COPY_DST });
+    device.queue.writeBuffer(b, 0, data);
+    return b;
+  };
+  const meshBuffers = (m) => ({ vb: buffer(m.data, U.VERTEX), ib: buffer(m.index, U.INDEX), count: m.index.length });
+  const sphere = meshBuffers(buildSphere());
+  const tank = meshBuffers(buildTankProxy());
+  const cgrid = meshBuffers(buildCausticGrid());
+  const floor = meshBuffers({
+    data: new Float32Array([-14, YB, -14, 14, YB, -14, -14, YB, 14, 14, YB, 14]),
+    index: new Uint32Array([0, 2, 1, 1, 2, 3]),
+  });
+
+  const cells = NGRID * NGRID * 4;
+  const field = ['h', 'v', 'lh', 'lv'].map(() => device.createBuffer({ size: cells, usage: U.STORAGE | U.COPY_DST | U.COPY_SRC }));
+  const hTex = device.createTexture({ size: [NGRID, NGRID], format: 'rgba16float', usage: T.STORAGE_BINDING | T.TEXTURE_BINDING });
+  const simParamBuf = device.createBuffer({ size: 48, usage: U.UNIFORM | U.COPY_DST });
+  const impBuf = device.createBuffer({ size: 1024, usage: U.UNIFORM | U.COPY_DST });
+  const frameBuf = device.createBuffer({ size: 304, usage: U.UNIFORM | U.COPY_DST });
+  const dropBuf = device.createBuffer({ size: (NB + NS) * 80, usage: U.STORAGE | U.COPY_DST });
+
+  const causticTex = device.createTexture({ size: [CAUSTIC_SIZE, CAUSTIC_SIZE], format: 'r16float', usage: T.RENDER_ATTACHMENT | T.TEXTURE_BINDING });
+  const dummy = device.createTexture({ size: [1, 1], format: HDR, usage: T.TEXTURE_BINDING });
+  const linear = device.createSampler({ magFilter: 'linear', minFilter: 'linear', addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge' });
+
+  // compute
+  const simBgl = device.createBindGroupLayout({
+    entries: [
+      { binding: 0, visibility: S.COMPUTE, buffer: { type: 'uniform' } },
+      ...[1, 2, 3, 4].map((binding) => ({ binding, visibility: S.COMPUTE, buffer: { type: 'storage' } })),
+      { binding: 5, visibility: S.COMPUTE, buffer: { type: 'uniform' } },
+      { binding: 6, visibility: S.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba16float' } },
+    ],
+  });
+  const simLayout = device.createPipelineLayout({ bindGroupLayouts: [simBgl] });
+  const simGroup = device.createBindGroup({
+    layout: simBgl,
+    entries: [
+      { binding: 0, resource: { buffer: simParamBuf } },
+      ...field.map((buffer, k) => ({ binding: k + 1, resource: { buffer } })),
+      { binding: 5, resource: { buffer: impBuf } },
+      { binding: 6, resource: hTex.createView() },
+    ],
+  });
+
+  // render
+  const bgl0 = device.createBindGroupLayout({
+    entries: [
+      { binding: 0, visibility: S.VERTEX | S.FRAGMENT, buffer: { type: 'uniform' } },
+      { binding: 1, visibility: S.VERTEX | S.FRAGMENT, sampler: { type: 'filtering' } },
+      { binding: 2, visibility: S.FRAGMENT, texture: { sampleType: 'float' } },
+      { binding: 3, visibility: S.FRAGMENT, texture: { sampleType: 'float' } },
+    ],
+  });
+  const bgl1 = device.createBindGroupLayout({
+    entries: [
+      { binding: 0, visibility: S.VERTEX | S.FRAGMENT, texture: { sampleType: 'float' } },
+      { binding: 1, visibility: S.VERTEX | S.FRAGMENT, buffer: { type: 'read-only-storage' } },
+    ],
+  });
+  const layout = device.createPipelineLayout({ bindGroupLayouts: [bgl0, bgl1] });
+  const group0 = (scene, caus) => device.createBindGroup({
+    layout: bgl0,
+    entries: [
+      { binding: 0, resource: { buffer: frameBuf } },
+      { binding: 1, resource: linear },
+      { binding: 2, resource: scene.createView() },
+      { binding: 3, resource: caus.createView() },
+    ],
+  });
+  const g0Caustic = group0(dummy, dummy);
+  const g0Floor = group0(dummy, causticTex);
+  const g1 = device.createBindGroup({
+    layout: bgl1,
+    entries: [{ binding: 0, resource: hTex.createView() }, { binding: 1, resource: { buffer: dropBuf } }],
+  });
+
+  device.pushErrorScope('validation');
+  const cs = (entryPoint) => device.createComputePipeline({ layout: simLayout, compute: { module: simModule, entryPoint } });
+  const VB3 = [{ arrayStride: 12, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }] }];
+  const pipe = (o) => {
+    const desc = {
+      layout,
+      vertex: { module, entryPoint: o.vs, buffers: o.buffers || [] },
+      primitive: { topology: 'triangle-list', cullMode: o.cull || 'none' },
+      multisample: { count: o.samples ?? MSAA },
+    };
+    if (o.depth !== null) desc.depthStencil = { format: 'depth24plus', depthWriteEnabled: o.dw ?? true, depthCompare: o.dc || 'less' };
+    desc.fragment = { module, entryPoint: o.fs, targets: [{ format: o.format || HDR, ...(o.blend ? { blend: o.blend } : {}) }] };
+    return device.createRenderPipeline(desc);
+  };
+  const additive = { color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' }, alpha: { srcFactor: 'one', dstFactor: 'one', operation: 'add' } };
+  const P = {
+    impulse: cs('csImpulse'), lap: cs('csLap'), step: cs('csStep'), pack: cs('csPack'),
+    caustic: pipe({
+      vs: 'vsCaustic', fs: 'fsCaustic', format: 'r16float', samples: 1, depth: null, blend: additive,
+      buffers: [{ arrayStride: 8, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x2' }] }],
+    }),
+    bg: pipe({ vs: 'vsFull', fs: 'fsBg', dw: false, dc: 'always' }),
+    blit: pipe({ vs: 'vsFull', fs: 'fsBlit', dw: false, dc: 'always' }),
+    floor: pipe({ vs: 'vsFloor', fs: 'fsFloor', buffers: VB3 }),
+    drop: pipe({ vs: 'vsDrop', fs: 'fsDrop', buffers: VB3, cull: 'back' }),
+    dropAgain: pipe({ vs: 'vsDrop', fs: 'fsDrop', buffers: VB3, cull: 'back', dw: false, dc: 'less-equal' }),
+    tank: pipe({ vs: 'vsTank', fs: 'fsTank', buffers: VB3, cull: 'back' }),
+    post: pipe({ vs: 'vsFull', fs: 'fsPost', format, samples: 1, depth: null }),
+  };
+  const perr = await device.popErrorScope();
+  if (perr) { console.error('[aqua-vessel]', perr.message); throw Object.assign(new Error('pipeline'), { code: 'pipeline' }); }
+
+  gpu = {
+    device, ctx, format, P, sphere, tank, cgrid, floor, field, simParamBuf, impBuf, frameBuf, dropBuf,
+    causticTex, dummy, group0, g0Caustic, g0Floor, g1, simGroup,
+    targets: null, w: 0, h: 0, simAcc: 0, resetField: false,
+    simParams: new ArrayBuffer(48), impData: new Float32Array(256), frameData: new Float32Array(76),
+    dropData: new Float32Array((NB + NS) * 20),
+  };
+  device.lost.then((e) => {
+    console.warn('[aqua-vessel] GPU 장치를 잃었습니다:', e.message);
+    if (e.reason === 'destroyed') return;
+    gpu = null;
+    if (!lostOnce) { lostOnce = true; initGPU().catch(showFallback); } else showFallback({ code: 'lost' });
+  });
+}
+
+function ensureTargets() {
+  const dpr = Math.min(devicePixelRatio || 1, 2);
+  let w = Math.max(1, Math.round(canvas.clientWidth * dpr)), h = Math.max(1, Math.round(canvas.clientHeight * dpr));
+  const maxPx = 2.0e6;
+  if (w * h > maxPx) { const s = Math.sqrt(maxPx / (w * h)); w = Math.round(w * s); h = Math.round(h * s); }
+  const lim = gpu.device.limits.maxTextureDimension2D;
+  w = Math.min(w, lim); h = Math.min(h, lim);
+  if (gpu.targets && w === gpu.w && h === gpu.h) return;
+  canvas.width = w; canvas.height = h;
+  if (gpu.targets) for (const t of gpu.targets.list) t.destroy();
+  const T = GPUTextureUsage, d = gpu.device;
+  const tex = (format, usage, sampleCount = 1) => d.createTexture({ size: [w, h], format, usage, sampleCount });
+  const msColor = tex(HDR, T.RENDER_ATTACHMENT, MSAA);
+  const msDepth = tex('depth24plus', T.RENDER_ATTACHMENT, MSAA);
+  const scene = [0, 1, 2, 3].map(() => tex(HDR, T.RENDER_ATTACHMENT | T.TEXTURE_BINDING));
+  gpu.targets = {
+    msColor, msDepth, scene, list: [msColor, msDepth, ...scene],
+    gDrop: gpu.group0(scene[0], gpu.causticTex),
+    gTank: gpu.group0(scene[1], gpu.causticTex),
+    gDrop2: gpu.group0(scene[2], gpu.causticTex),
+    gPost: gpu.group0(scene[3], gpu.causticTex),
+  };
+  gpu.w = w; gpu.h = h;
+}
+
+/* ── 카메라 ──────────────────────────────────────────────────────────────── */
+
+const cam = { yaw: 0.55, pitch: 0.34, dist: 4.9, target: [0, 0.8, 0], vyaw: 0, vpitch: 0, fov: (38 * Math.PI) / 180 };
+const aspect = () => (canvas.clientWidth || 1) / (canvas.clientHeight || 1);
+const distFit = () => Math.max(1, 1.0 / aspect());
+function camEye() {
+  const d = cam.dist * distFit();
+  return [
+    cam.target[0] + d * Math.cos(cam.pitch) * Math.sin(cam.yaw),
+    cam.target[1] + d * Math.sin(cam.pitch),
+    cam.target[2] + d * Math.cos(cam.pitch) * Math.cos(cam.yaw),
+  ];
+}
+function rayFrom(x, y) {
+  const rect = canvas.getBoundingClientRect();
+  const nx = ((x - rect.left) / rect.width) * 2 - 1, ny = 1 - ((y - rect.top) / rect.height) * 2;
+  const eye = camEye();
+  const f = norm(sub(cam.target, eye)), r = norm(cross(f, [0, 1, 0])), u = cross(r, f);
+  const th = Math.tan(cam.fov / 2);
+  return { o: eye, d: norm(add(f, add(mul(r, nx * th * (rect.width / rect.height)), mul(u, ny * th)))), f };
+}
+
+/* ── 그리기 ──────────────────────────────────────────────────────────────── */
+
+function runSim(enc, frameDt) {
+  const { device, P } = gpu;
+  if (gpu.resetField) {
+    const z = new Float32Array(NGRID * NGRID);
+    for (const b of gpu.field) device.queue.writeBuffer(b, 0, z);
+    gpu.resetField = false;
+  }
+  let n = 0;
+  if (!paused) {
+    gpu.simAcc += frameDt;
+    n = Math.min(8, Math.floor(gpu.simAcc / SIM_DT));
+    gpu.simAcc -= n * SIM_DT;
+    if (n === 8) gpu.simAcc = 0;
+  }
+  const count = paused ? 0 : impulses.length;
+  const id = gpu.impData;
+  id.fill(0);
+  for (let k = 0; k < count; k++) {
+    const m = impulses[k];
+    id.set([m.x, m.z, m.s, m.amp, m.kind, m.dx, m.dz, 0], k * 8);
+  }
+  const dx = 2 / (NGRID - 1);
+  const sp = gpu.simParams, u = new Uint32Array(sp), f = new Float32Array(sp);
+  u[0] = NGRID; u[1] = count;
+  f[2] = impulseMean(count, dx);
+  if (!paused) impulses.length = 0;
+  f[4] = SIM_DT;
+  f[5] = 1.2;                                           // c²
+  // 안정 조건: 가장 짧은 파장 λ=8/dx² 에서 (c²λ + σλ²)Δt² ≤ 2(2 − νλΔt).
+  // 끝값(σ 2.2e-5, ν 2.5e-3)에서 2.27 ≤ 2.78 — 둘을 함께 올려도 터지지 않게 잡은 값입니다
+  f[6] = settings.tension * 2.2e-5;                     // σ 표면장력
+  f[7] = settings.visc * 0.0025;                        // ν 점성 확산
+  f[8] = Math.exp(-(0.12 + settings.visc * 2.2) * SIM_DT);
+  f[9] = 1 / (dx * dx);
+  f[10] = dx;
+  f[11] = 1 - 0.02 * SIM_DT;
+  device.queue.writeBuffer(gpu.simParamBuf, 0, sp);
+  device.queue.writeBuffer(gpu.impBuf, 0, id);
+  const pass = enc.beginComputePass();
+  pass.setBindGroup(0, gpu.simGroup);
+  const wg = Math.ceil(NGRID / 8);
+  if (count) { pass.setPipeline(P.impulse); pass.dispatchWorkgroups(wg, wg); }
+  for (let k = 0; k < n; k++) {
+    pass.setPipeline(P.lap); pass.dispatchWorkgroups(wg, wg);
+    pass.setPipeline(P.step); pass.dispatchWorkgroups(wg, wg);
+  }
+  pass.setPipeline(P.pack); pass.dispatchWorkgroups(wg, wg);
+  pass.end();
+}
+
+// 격자 위에서 충격들의 합을 구해 칸 수로 나눈 값. 셰이더가 모든 칸에서 빼면 충격이 물을 더하거나 빼지 않습니다
+// (수조 부피는 따로 세므로, 물결은 높이를 옮기기만 해야 합니다)
+let insideCount = 0;
+function impulseMean(count, dx) {
+  if (!insideCount) {
+    for (let j = 0; j < NGRID; j++) for (let i = 0; i < NGRID; i++) {
+      const x = -1 + i * dx, z = -1 + j * dx;
+      if (x * x + z * z <= 1) insideCount++;
+    }
+  }
+  let sum = 0;
+  for (let k = 0; k < count; k++) {
+    const m = impulses[k];
+    const R = m.s * 3;
+    const i0 = Math.max(0, Math.floor((m.x - R + 1) / dx)), i1 = Math.min(NGRID - 1, Math.ceil((m.x + R + 1) / dx));
+    const j0 = Math.max(0, Math.floor((m.z - R + 1) / dx)), j1 = Math.min(NGRID - 1, Math.ceil((m.z + R + 1) / dx));
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+      const x = -1 + i * dx, z = -1 + j * dx;
+      if (x * x + z * z > 1) continue;
+      const ddx = x - m.x, ddz = z - m.z, r2 = (ddx * ddx + ddz * ddz) / (m.s * m.s);
+      if (r2 > 9) continue;
+      const e = Math.exp(-r2);
+      sum += m.kind < 0.5 ? m.amp * (1 - r2) * e : m.amp * 2 * (ddx * m.dx + ddz * m.dz) / m.s * e;
+    }
+  }
+  return sum / insideCount;
+}
+
+function uploadDrops() {
+  const dd = gpu.dropData;
+  dd.fill(0);
+  bodies.forEach((b, i) => {
+    if (b.state === 'none') return;
+    let r = radiusOf(b.state === 'merge' ? b.vis : b.V);
+    if (b.state === 'merge') r *= Math.max(0, 1 - b.mergeT / 0.16);
+    const o = i * 20;
+    dd.set([b.p[0], b.p[1], b.p[2], r, b.S[0], b.S[1], b.S[2], b.S[3], b.S[4], b.S[5], b.q3, 0, b.ax[0], b.ax[1], b.ax[2], 1], o);
+  });
+  let k = NB;
+  for (const s of spray) {
+    if (!s.alive) continue;
+    const sp = len(s.v);
+    const vd = sp > 1e-4 ? mul(s.v, 1 / sp) : [0, 1, 0];
+    dd.set([s.p[0], s.p[1], s.p[2], s.r, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, vd[0], vd[1], vd[2], Math.min(sp * 0.035, 1.2)], k * 20);
+    k++;
+  }
+  gpu.device.queue.writeBuffer(gpu.dropBuf, 0, dd);
+  return k;
+}
+
+function writeFrame(viewProj, view, eye) {
+  const fd = gpu.frameData, c = look;
+  fd.set(viewProj, 0); fd.set(view, 16);
+  fd.set([eye[0], eye[1], eye[2], simTime], 32);
+  fd.set([c.sun[0], c.sun[1], c.sun[2], c.sunI], 36);
+  fd.set([c.sunCol[0], c.sunCol[1], c.sunCol[2], c.softbox], 40);
+  fd.set([...c.bgTop, 1], 44);
+  fd.set([...c.bgBottom, 1], 48);
+  fd.set([...c.floor, 1], 52);
+  fd.set([0.75, 0.17, 0.1, 0], 56);                   // 물 흡수: 빨강이 먼저 빠져 청록이 남습니다
+  // 물속 산란광: 방 밝기(바닥 밝기)에 비례 — 어두운 방에서 물만 혼자 빛나지 않게
+  const room = clamp((c.floor[0] * 0.2126 + c.floor[1] * 0.7152 + c.floor[2] * 0.0722) / 0.7, 0.15, 1.2);
+  fd.set([0.03 * room, 0.2 * room, 0.24 * room, 0], 60);                   // 물 산란색
+  fd.set([gpu.w, gpu.h, 1 / gpu.w, 1 / gpu.h], 64);
+  fd.set([level, NGRID, isDark() ? 1 : 0, Math.tan(cam.fov / 2)], 68);
+  gpu.device.queue.writeBuffer(gpu.frameBuf, 0, fd);
+}
+
+function render(frameDt) {
+  ensureTargets();
+  const { device, P, targets: tg } = gpu;
+  const eye = camEye();
+  const view = lookAt(eye, cam.target, [0, 1, 0]);
+  const viewProj = mat4mul(perspective(cam.fov, gpu.w / gpu.h, 0.05, 60), view);
+  writeFrame(viewProj, view, eye);
+  const nDrops = uploadDrops();
+
+  const enc = device.createCommandEncoder();
+  runSim(enc, frameDt);
+
+  // 1) 커스틱
+  let pass = enc.beginRenderPass({ colorAttachments: [{ view: gpu.causticTex.createView(), loadOp: 'clear', clearValue: { r: 0, g: 0, b: 0, a: 0 }, storeOp: 'store' }] });
+  pass.setBindGroup(0, gpu.g0Caustic); pass.setBindGroup(1, gpu.g1);
+  pass.setPipeline(P.caustic); pass.setVertexBuffer(0, gpu.cgrid.vb); pass.setIndexBuffer(gpu.cgrid.ib, 'uint32'); pass.drawIndexed(gpu.cgrid.count);
+  pass.end();
+
+  const msPass = (resolve, clearDepth) => enc.beginRenderPass({
+    colorAttachments: [{ view: tg.msColor.createView(), resolveTarget: resolve.createView(), loadOp: 'clear', clearValue: { r: 0, g: 0, b: 0, a: 0 }, storeOp: 'discard' }],
+    depthStencilAttachment: { view: tg.msDepth.createView(), depthLoadOp: clearDepth ? 'clear' : 'load', depthClearValue: 1, depthStoreOp: 'store' },
+  });
+
+  // 2) 배경 + 바닥
+  pass = msPass(tg.scene[0], true);
+  pass.setBindGroup(0, gpu.g0Floor); pass.setBindGroup(1, gpu.g1);
+  pass.setPipeline(P.bg); pass.draw(3);
+  pass.setPipeline(P.floor); pass.setVertexBuffer(0, gpu.floor.vb); pass.setIndexBuffer(gpu.floor.ib, 'uint32'); pass.drawIndexed(6);
+  pass.end();
+
+  // 3) 물방울 — 바닥·배경을 굴절해 비춥니다. 알파 1 로 자리를 표시해 수조가 읽어 갑니다
+  pass = msPass(tg.scene[1], false);
+  pass.setBindGroup(0, tg.gDrop); pass.setBindGroup(1, gpu.g1);
+  pass.setPipeline(P.blit); pass.draw(3);
+  pass.setPipeline(P.drop); pass.setVertexBuffer(0, gpu.sphere.vb); pass.setIndexBuffer(gpu.sphere.ib, 'uint32'); pass.drawIndexed(gpu.sphere.count, nDrops);
+  pass.end();
+
+  // 4) 수조 — 유리·물을 광선 추적, 빠져나간 광선은 3) 의 화면에서 읽습니다
+  pass = msPass(tg.scene[2], false);
+  pass.setBindGroup(0, tg.gTank); pass.setBindGroup(1, gpu.g1);
+  pass.setPipeline(P.blit); pass.draw(3);
+  pass.setPipeline(P.tank); pass.setVertexBuffer(0, gpu.tank.vb); pass.setIndexBuffer(gpu.tank.ib, 'uint32'); pass.drawIndexed(gpu.tank.count);
+  pass.end();
+
+  // 5) 물방울을 한 번 더 — 이번에는 수조까지 그린 화면을 굴절해 비춥니다.
+  //    수조 안쪽(앞 유리 뒤)의 물방울은 깊이 시험에서 걸러져 4) 의 결과가 그대로 남습니다
+  pass = msPass(tg.scene[3], false);
+  pass.setBindGroup(0, tg.gDrop2); pass.setBindGroup(1, gpu.g1);
+  pass.setPipeline(P.blit); pass.draw(3);
+  pass.setPipeline(P.dropAgain); pass.setVertexBuffer(0, gpu.sphere.vb); pass.setIndexBuffer(gpu.sphere.ib, 'uint32'); pass.drawIndexed(gpu.sphere.count, nDrops);
+  pass.end();
+
+  // 6) 톤매핑
+  pass = enc.beginRenderPass({ colorAttachments: [{ view: gpu.ctx.getCurrentTexture().createView(), loadOp: 'clear', clearValue: { r: 0, g: 0, b: 0, a: 1 }, storeOp: 'store' }] });
+  pass.setBindGroup(0, tg.gPost); pass.setBindGroup(1, gpu.g1);
+  pass.setPipeline(P.post); pass.draw(3);
+  pass.end();
+
+  device.queue.submit([enc.finish()]);
+}
+
+/* ── 고르기 ──────────────────────────────────────────────────────────────── */
+
+// 광선이 처음 물에 들어가는 점 (위 수면 또는 옆 벽). 유리 굴절은 무시합니다
+function rayWater(o, d) {
+  let best = null, bt = Infinity;
+  if (o[1] > level && d[1] < 0) {
+    const t = (level - o[1]) / d[1];
+    const p = add(o, mul(d, t));
+    if (Math.hypot(p[0], p[2]) < RI) { best = p; bt = t; }
+  }
+  const a = d[0] * d[0] + d[2] * d[2], b = o[0] * d[0] + o[2] * d[2], c = o[0] * o[0] + o[2] * o[2] - RI * RI;
+  const disc = b * b - a * c;
+  if (a > 1e-8 && disc > 0) {
+    const t = (-b - Math.sqrt(disc)) / a;
+    const p = add(o, mul(d, t));
+    if (t > 0 && t < bt && p[1] >= YF && p[1] <= level) { best = p; bt = t; }
+  }
+  return best;
+}
+function rayBody(o, d) {
+  let best = null, bt = Infinity;
+  for (const b of bodies) {
+    if (b.state !== 'fall') continue;
+    const r = radiusOf(b.V) * 1.3;
+    const oc = sub(o, b.p), bb = dot(oc, d), disc = bb * bb - (dot(oc, oc) - r * r);
+    if (disc <= 0) continue;
+    const t = -bb - Math.sqrt(disc);
+    if (t > 0 && t < bt) { bt = t; best = { b, p: add(o, mul(d, t)) }; }
+  }
+  return best;
+}
+
+/* ── 입력 ────────────────────────────────────────────────────────────────── */
+
+const pointers = new Map();
+let mode = null;       // 'scoop' | 'orbit' | 'pinch'
+let pinch = null;
+
+function setTargetFromRay(x, y) {
+  if (!hold) return;
+  const ray = rayFrom(x, y);
+  const den = dot(ray.d, hold.planeN);
+  if (Math.abs(den) < 1e-4) return;
+  const t = dot(sub(hold.planeP, ray.o), hold.planeN) / den;
+  const T = add(ray.o, mul(ray.d, t));
+  const rr = Math.hypot(T[0], T[2]);
+  if (rr > 3.2) { T[0] *= 3.2 / rr; T[2] *= 3.2 / rr; }
+  T[1] = clamp(T[1], YF + 0.05, 4.2);
+  // 물속에서 움직이면 젓기: 움직인 방향으로 쌍극 물결 + 잔 소용돌이
+  const now = performance.now() / 1000;
+  const dt = Math.max(1e-3, now - hold.lastTime);
+  const b = hold.body;
+  if (b.state === 'gather' && T[1] < level) {
+    const vx = (T[0] - hold.target[0]) / dt, vz = (T[2] - hold.target[2]) / dt;
+    const sp = Math.hypot(vx, vz);
+    if (sp > 0.05 && Math.hypot(T[0], T[2]) < RI) {
+      const depth = Math.exp(-(level - T[1]) * 1.2);
+      impulse(T[0], T[2], 0.08, clamp(sp, 0, 4) * 0.9 * depth, 1, vx / sp, vz / sp);
+      impulse(T[0] + (Math.random() - 0.5) * 0.1, T[2] + (Math.random() - 0.5) * 0.1, 0.05, (Math.random() - 0.5) * clamp(sp, 0, 4) * 0.5 * depth);
+    }
+  }
+  hold.target = T; hold.lastTime = now;
+}
+
+function startScoop(p, f) {
+  const b = bodies.find((x) => x.state === 'none');
+  if (!b) return false;
+  Object.assign(b, { state: 'gather', V: VMIN, vis: 0, hold: 0, mergeT: 0, S: [0, 0, 0, 0, 0, 0], Sv: [0, 0, 0, 0, 0, 0], q3: 0, q3v: 0, ax: [0, -1, 0] });
+  tankV -= VMIN;
+  b.p = [p[0], level, p[2]]; b.v = [0, 0, 0];
+  hold = { body: b, target: p.slice(), planeP: p.slice(), planeN: norm([f[0], 0, f[2]]), lastTime: performance.now() / 1000 };
+  impulse(p[0], p[2], 0.06, -0.4);
+  return true;
+}
+
+function updateHoldState() {
+  if (!hold) return;
+  const b = hold.body, T = hold.target;
+  const r = radiusOf(b.V);
+  if (b.state === 'gather' && T[1] > level + r * 0.6) {
+    b.state = 'held';
+    impulse(b.p[0], b.p[2], Math.max(r * 1.2, 0.05), -0.6 * (r / 0.2));
+  } else if (b.state === 'held' && T[1] < level && Math.hypot(T[0], T[2]) < RI - r) {
+    // 들고 있던 물을 다시 물속으로 내리면 이어서 뜹니다
+    b.state = 'gather';
+    b.hold = -1.6 * Math.log(Math.max(1e-3, 1 - (b.V - VMIN) / (VMAX - VMIN)));
+  }
+}
+
+function release() {
+  if (!hold) return;
+  const b = hold.body;
+  if (b.state === 'gather') {
+    // 물속에서 놓으면 그대로 섞입니다
+    tankV += b.V;
+    impulse(b.p[0], b.p[2], Math.max(radiusOf(b.V), 0.05), -0.3);
+    b.vis = b.V; b.V = 0; b.state = 'merge'; b.mergeT = 0.08; b.v = [0, -0.3, 0];
+  } else if (b.state === 'held') {
+    b.state = 'fall';
+    const sp = len(b.v);
+    if (sp > 8) b.v = mul(b.v, 8 / sp);
+  }
+  hold = null;
+  canvas.classList.remove('holding');
+}
+
+canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+canvas.addEventListener('pointerdown', (e) => {
+  try { canvas.setPointerCapture(e.pointerId); } catch { /* 합성 이벤트 등 */ }
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pointers.size === 2) {
+    // 두 손가락: 들고 있던 물은 놓고 시점 조작으로
+    release();
+    const [a, b] = [...pointers.values()];
+    pinch = { d0: Math.hypot(a.x - b.x, a.y - b.y), dist0: cam.dist, mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2 };
+    mode = 'pinch';
+    return;
+  }
+  if (pointers.size > 2) return;
+  const orbitOnly = e.button === 2 || e.shiftKey || e.altKey || paused;
+  if (!orbitOnly && e.button === 0) {
+    const ray = rayFrom(e.clientX, e.clientY);
+    const caught = rayBody(ray.o, ray.d);
+    if (caught) {
+      // 떨어지는 물방울을 공중에서 붙잡기
+      const b = caught.b;
+      b.state = 'held';
+      hold = { body: b, target: b.p.slice(), planeP: b.p.slice(), planeN: norm([ray.f[0], 0, ray.f[2]]), lastTime: performance.now() / 1000 };
+      mode = 'scoop'; canvas.classList.add('holding');
+      return;
+    }
+    const wp = rayWater(ray.o, ray.d);
+    if (wp && startScoop(wp, ray.f)) { mode = 'scoop'; canvas.classList.add('holding'); return; }
+  }
+  mode = 'orbit'; cam.vyaw = cam.vpitch = 0;
+  canvas.classList.add('orbiting');
+});
+canvas.addEventListener('pointermove', (e) => {
+  const prev = pointers.get(e.pointerId);
+  if (!prev) {
+    if (e.pointerType === 'mouse' && !paused) {
+      const ray = rayFrom(e.clientX, e.clientY);
+      canvas.classList.toggle('can-scoop', !!(rayBody(ray.o, ray.d) || rayWater(ray.o, ray.d)));
+    }
+    return;
+  }
+  const dx = e.clientX - prev.x, dy = e.clientY - prev.y;
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (mode === 'pinch' && pointers.size === 2) {
+    const [a, b] = [...pointers.values()];
+    const d = Math.hypot(a.x - b.x, a.y - b.y);
+    if (d > 0) cam.dist = clamp((pinch.dist0 * pinch.d0) / d, 2.8, 10);
+    const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+    cam.yaw -= (mx - pinch.mx) * 0.006; cam.pitch = clamp(cam.pitch + (my - pinch.my) * 0.005, -0.05, 1.35);
+    pinch.mx = mx; pinch.my = my;
+  } else if (mode === 'orbit') {
+    cam.yaw -= dx * 0.006; cam.pitch = clamp(cam.pitch + dy * 0.005, -0.05, 1.35);
+    cam.vyaw = -dx * 0.006; cam.vpitch = dy * 0.005;
+  } else if (mode === 'scoop') {
+    setTargetFromRay(e.clientX, e.clientY);
+  }
+});
+const endPointer = (e) => {
+  pointers.delete(e.pointerId);
+  if (mode === 'scoop') release();
+  if (pointers.size === 0) { mode = null; canvas.classList.remove('orbiting'); }
+  else if (mode === 'pinch') mode = null;
+};
+canvas.addEventListener('pointerup', endPointer);
+canvas.addEventListener('pointercancel', endPointer);
+canvas.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  cam.dist = clamp(cam.dist * Math.exp(e.deltaY * 0.0012), 2.8, 10);
+}, { passive: false });
+
+/* ── 패널 ────────────────────────────────────────────────────────────────── */
+
+const $ = (id) => document.getElementById(id);
+const panel = $('panel'), collapseBtn = $('collapse');
+function setCollapsed(c) {
+  panel.classList.toggle('collapsed', c);
+  collapseBtn.setAttribute('aria-expanded', String(!c));
+  collapseBtn.textContent = c ? '펼치기' : '접기';
+}
+if (matchMedia('(max-width: 640px)').matches) setCollapsed(true);
+collapseBtn.addEventListener('click', () => setCollapsed(!panel.classList.contains('collapsed')));
+
+const fmt = { visc: (v) => `${v}%`, tension: (v) => `${v}%`, grav: (v) => `${((v / 100) * 19.6).toFixed(1)} m/s²` };
+for (const key of ['visc', 'tension', 'grav']) {
+  const input = $(`s-${key}`), out = $(`o-${key}`);
+  const sync = () => { settings[key] = input.value / 100; out.textContent = fmt[key](Number(input.value)); };
+  input.addEventListener('input', sync);
+  input.addEventListener('dblclick', () => { input.value = input.defaultValue; sync(); });
+  sync();
+}
+document.querySelectorAll('input[name="preset"]').forEach((r) => r.addEventListener('change', () => { if (r.checked) settings.preset = r.value; }));
+
+function setPaused(p) {
+  paused = p;
+  if (p) release();
+  $('b-pause').setAttribute('aria-pressed', String(p));
+  $('b-pause').textContent = p ? '재생' : '일시정지';
+  $('paused').hidden = !p;
+}
+$('b-pause').addEventListener('click', () => setPaused(!paused));
+$('b-reset').addEventListener('click', () => resetSim());
+addEventListener('keydown', (e) => {
+  const tag = e.target && e.target.tagName;
+  if (tag === 'INPUT' || tag === 'BUTTON' || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.code === 'Space') { e.preventDefault(); setPaused(!paused); }
+  else if (e.key === 'r' || e.key === 'R') resetSim();
+});
+
+const countEls = { held: $('c-held'), level: $('c-level'), air: $('c-air') };
+let hudT = 0;
+function updateHud(dt) {
+  hudT -= dt;
+  if (hudT > 0) return;
+  hudT = 0.1;
+  const held = hold ? Math.round(hold.body.V * ML) : 0;
+  let air = 0;
+  for (const b of bodies) if (b.state === 'fall') air++;
+  for (const s of spray) if (s.alive) air++;
+  const vals = { held: String(held), level: (level * 20).toFixed(1), air: String(air) };
+  for (const k in vals) if (countEls[k].textContent !== vals[k]) countEls[k].textContent = vals[k];
+}
+
+/* ── 실패 화면 ───────────────────────────────────────────────────────────── */
+
+function showFallback(err) {
+  console.error('[aqua-vessel]', err);
+  const code = err && err.code;
+  if (code === 'wgsl' || code === 'pipeline' || code === 'lost') {
+    $('fallback-title').textContent = 'WebGPU 를 시작하지 못했습니다';
+    $('fallback-text').textContent = code === 'lost'
+      ? 'GPU 장치가 두 번 끊겼습니다. 페이지를 새로 고쳐 주세요.'
+      : '셰이더나 파이프라인을 만들지 못했습니다. 개발자 도구 콘솔에 자세한 오류가 있습니다.';
+  } else if (code === 'no-adapter') {
+    $('fallback-text').textContent = '이 기기의 GPU 를 쓸 수 없습니다. 하드웨어 가속이 켜져 있는지 확인하거나 Chrome·Edge 113 이상, Safari 26 이상에서 열어 주세요.';
+  }
+  $('fallback').hidden = false;
+  panel.hidden = true; $('hint').hidden = true; canvas.hidden = true;
+}
+
+/* ── 루프 ────────────────────────────────────────────────────────────────── */
+
+let visible = true;
+let last = performance.now(), acc = 0;
+document.addEventListener('visibilitychange', () => { last = performance.now(); });
+new IntersectionObserver((es) => { visible = es[0].isIntersecting; last = performance.now(); }).observe(canvas);
+
+function frame(now) {
+  requestAnimationFrame(frame);
+  const dt = Math.min(0.05, Math.max(0.0001, (now - last) / 1000));
+  last = now;
+  if (!gpu || !visible || document.hidden) return;
+  if (!paused) {
+    updateHoldState();
+    acc += dt;
+    let n = 0;
+    while (acc >= H && n < 14) { step(H); acc -= H; n++; }
+    if (n === 14) acc = 0;
+    // 물을 뜨는 동안 그 자리가 빨려 올라가며 오목해집니다
+    if (hold && hold.body.state === 'gather') {
+      const b = hold.body;
+      impulse(b.p[0], b.p[2], Math.max(radiusOf(b.V) * 1.1, 0.05), -0.08);
+    }
+  }
+  if (mode !== 'orbit') {
+    cam.yaw += cam.vyaw; cam.pitch = clamp(cam.pitch + cam.vpitch, -0.05, 1.35);
+    const k = Math.exp(-dt * 5); cam.vyaw *= k; cam.vpitch *= k;
+  }
+  // 조명·테마 전환 (0.6초쯤)
+  const tl = targetLook(), kc = 1 - Math.exp(-dt * 6);
+  for (const key of ['sun', 'sunCol', 'bgTop', 'bgBottom', 'floor']) for (let a = 0; a < 3; a++) look[key][a] += (tl[key][a] - look[key][a]) * kc;
+  look.sun = norm(look.sun);
+  look.sunI += (tl.sunI - look.sunI) * kc;
+  look.softbox += (tl.softbox - look.softbox) * kc;
+  render(dt);
+  updateHud(dt);
+}
+
+initGPU().then(() => requestAnimationFrame(frame)).catch(showFallback);
+
+// 확인용 — 콘솔에서 상태를 볼 수 있게 열어 둡니다
+window.aquaVessel = {
+  bodies, spray, settings, cam, resetSim, totalVolume, impulse,
+  get tankV() { return tankV; }, get level() { return level; }, get pending() { return pending; }, get gpu() { return gpu; },
+  V0, VMAX,
+  // 수면 높이장 읽기: 원 안 칸의 합·최댓값·최솟값
+  async readField() {
+    const d = gpu.device, size = NGRID * NGRID * 4;
+    const rb = d.createBuffer({ size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    const enc = d.createCommandEncoder(); enc.copyBufferToBuffer(gpu.field[0], 0, rb, 0, size); d.queue.submit([enc.finish()]);
+    await rb.mapAsync(GPUMapMode.READ);
+    const h = new Float32Array(rb.getMappedRange().slice(0)); rb.unmap(); rb.destroy();
+    let sum = 0, mx = -1e9, mn = 1e9, n = 0; const dx = 2 / (NGRID - 1);
+    for (let j = 0; j < NGRID; j++) for (let i = 0; i < NGRID; i++) {
+      const x = -1 + i * dx, z = -1 + j * dx; if (x * x + z * z > 1) continue;
+      const v = h[j * NGRID + i]; sum += v; n++; if (v > mx) mx = v; if (v < mn) mn = v;
+    }
+    return { mean: sum / n, max: mx, min: mn };
+  },
+  project(p) {
+    const vp = mat4mul(perspective(cam.fov, aspect(), 0.05, 60), lookAt(camEye(), cam.target, [0, 1, 0]));
+    const x = vp[0] * p[0] + vp[4] * p[1] + vp[8] * p[2] + vp[12], y = vp[1] * p[0] + vp[5] * p[1] + vp[9] * p[2] + vp[13];
+    const w = vp[3] * p[0] + vp[7] * p[1] + vp[11] * p[2] + vp[15];
+    const r = canvas.getBoundingClientRect();
+    return [r.left + (x / w * 0.5 + 0.5) * r.width, r.top + (0.5 - y / w * 0.5) * r.height];
+  },
+};
+</script>
+</body>
+</html>
