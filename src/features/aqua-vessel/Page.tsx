@@ -17,7 +17,7 @@ const KEYWORDS: { group: string; items: Keyword[] }[] = [
   },
   {
     group: 'Physics',
-    items: ['2D FLIP · GPU compute', '입자 약 5만 · 칸당 4', 'MAC 격자 ~240×136', '300Hz · 압력 red-black 30회', '입자 밀어내기 · 응집'],
+    items: ['2D FLIP · GPU compute', '입자 약 5만 · 칸당 4', 'MAC 격자 ~240×136', '300Hz · 압력 Poisson 40회 (warm start)', '입자 밀어내기 · 응집'],
   },
   {
     group: 'Interaction',
@@ -95,7 +95,7 @@ function VesselStage() {
       <div className="h-[min(78vh,720px)] min-h-[480px] overflow-hidden rounded-[40px] border border-white/50 bg-[#dcdcde] shadow-[inset_0_2px_10px_rgba(0,0,0,0.08),0_1px_0_rgba(255,255,255,0.6)] transition-colors dark:border-white/5 dark:bg-[#1d1d21] dark:shadow-[inset_0_2px_10px_rgba(0,0,0,0.5)]">
         <iframe
           ref={frame}
-          title="Aqua Vessel — 물이 담긴 버킷의 단면 (WebGPU FLIP)"
+          title="Aqua Vessel — 물이 담긴 상자의 단면 (WebGPU FLIP)"
           srcDoc={srcDoc}
           onLoad={() => frame.current?.contentWindow?.postMessage({ type: THEME_MESSAGE, theme }, '*')}
           className="block h-full w-full border-0"

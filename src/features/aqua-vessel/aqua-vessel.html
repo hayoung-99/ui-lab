@@ -4,7 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <title>Aqua Vessel</title>
-<meta name="description" content="물이 담긴 버킷의 단면. 네이티브 WebGPU·WGSL 로 돌아가는 입자 유체(FLIP)를 잡아 끌어 놓고, 첨벙이고, 좌우로 저어 넘실거리게 합니다." />
+<meta name="description" content="물이 담긴 상자의 단면. 네이티브 WebGPU·WGSL 로 돌아가는 입자 유체(FLIP)를 잡아 끌어 놓고, 첨벙이고, 좌우로 저어 넘실거리게 합니다." />
 <!-- 파비콘 요청도 네트워크 요청이므로 비워 둡니다 -->
 <link rel="icon" href="data:," />
 <style>
@@ -134,7 +134,7 @@
 </head>
 <body>
 <div id="app">
-  <canvas id="view" tabindex="0" aria-label="물이 담긴 버킷의 단면. 물을 눌러 잡고 끌어 놓을 수 있고, 물속을 좌우로 끌면 물이 넘실거립니다."></canvas>
+  <canvas id="view" tabindex="0" aria-label="물이 담긴 상자의 단면. 물을 눌러 잡고 끌어 놓을 수 있고, 물속을 좌우로 끌면 물이 넘실거립니다."></canvas>
 
   <aside class="panel" id="panel" aria-label="조절 패널">
     <div class="panel-head">
@@ -190,13 +190,14 @@
 
 <script type="module">
 /* ════════════════════════════════════════════════════════════════════════════
- * Aqua Vessel — 물이 담긴 버킷의 단면
+ * Aqua Vessel — 물이 담긴 상자의 단면
  *
  * 이 파일 한 장이 전부입니다. 외부 스크립트·폰트·이미지·네트워크 요청이 없습니다.
  *   물리: GPU compute 2D FLIP. 입자 ↔ 격자(MAC)를 오가며 압력을 풀어 비압축을 지킵니다.
- *         한 스텝 = 적분·충돌 → 입자 밀어내기 → 격자 누적(P2G) → 압력(red-black) → 입자로(G2P)
+ *         한 스텝 = 옮기기·충돌 → 입자 밀어내기 → 격자 누적(P2G) → 격자에 중력 → 압력(red-black) → 입자로(G2P)
+ *         중력은 격자에서 주고 압력을 푼 뒤 입자로 돌려줍니다. 입자에 직접 주면 풀기 전 속도로 움직여 매 스텝 눌립니다
  *   렌더: 입자를 밀도 텍스처로 뿌림 → 열마다 수면 높이 → 합성(굴절·흡수·커스틱·Fresnel·광택·거품)
- *   단위: 세로 1 = 버킷 높이 30cm. 가로는 화면 비율만큼.
+ *   단위: 세로 1 = 상자 높이 30cm. 가로는 화면 비율만큼. 물은 화면 상자 전체에 바로 담깁니다
  * ════════════════════════════════════════════════════════════════════════════ */
 
 /* ── 테마 ─────────────────────────────────────────────────────────────────── */
@@ -224,19 +225,21 @@ const toLin = (hex) => {
 
 /* ── 설정 ─────────────────────────────────────────────────────────────────── */
 
-const BUCKET_CM = 30;          // 세로 1 단위
+const BUCKET_CM = 30;          // 세로 1 단위 (상자 높이)
 const DEPTH_CM = 20;           // 단면이라 보이지 않는 앞뒤 깊이 (부피 환산용)
 const SIM_DT = 1 / 300;
 const MAX_SUB = 5;
 const NP_MAX = 65536;
-const PPC = 4;                 // 칸마다 입자 2×2
+const PR_H = 0.3;              // 입자 반지름 (칸 크기 배수)
+const PPC = 1 / (2 * PR_H) ** 2;   // 간격 2r 로 채웠을 때 칸마다 입자 수 (≈2.8) — 가만히 있을 때 밀어내기가 걸리지 않는 간격입니다
 const K_SLOTS = 8;             // 이웃 칸 하나에 기억하는 입자 수
 const WATERLINE = 0.56;
-const YBOT = 0.075;            // 버킷 안쪽 바닥
-const WALL_T = 0.045;          // 벽 단면 두께
+const YBOT = 0.0;              // 물은 화면 상자 바닥에 바로 담깁니다
+const WALL_T = 0.0;            // 벽을 그리지 않습니다
 const settings = { visc: 0.3, tension: 0.6, grav: 0.5, preset: 'morning' };
 // 물리 조절값 (확인용으로 콘솔에서 바꿀 수 있게 묶어 둡니다)
-const tune = { kDens: 0.3, sepK: 0.5, over: 1.9, iters: 30, flipMin: 0.995, flipMax: 0.85, stirK: 24, handCap: 9, maxV: 16, debug: 0 };
+// restMul: 격자와 입자 간격이 어긋나 칸마다 입자 수가 들쭉날쭉하므로, 보정 문턱을 평균보다 높여 가만히 있을 때는 걸리지 않게 합니다
+const tune = { kDens: 0.2, restMul: 1.1, sepK: 0.5, over: 1.9, iters: 40, flipMin: 0.995, flipMax: 0.85, stirK: 24, handCap: 9, maxV: 16, damp: 0.3, debug: 0 };
 const gravity = () => settings.grav * 2 * 9.8 / (BUCKET_CM / 100);   // 50% = 9.8 m/s²
 
 /* ── 조명 ─────────────────────────────────────────────────────────────────── */
@@ -276,6 +279,7 @@ struct SimU {
   o: vec4u,      // gi 안의 오프셋: uW, vSum, vW, dens
   o2: vec4u,     // cellType, fineCnt, 잡기 허용(1/0)
   splatR: f32, time: f32, wallT: f32, xScale: f32,
+  damp: f32, p1: f32, p2: f32, p3: f32,
 };
 struct P { pos: vec2f, vel: vec2f, off: vec2f, held: f32, pad: f32 };
 const THR: f32 = 0.4;
@@ -285,7 +289,7 @@ fn hwAtU(U: SimU, y: f32) -> f32 { return mix(U.hwBot, U.hwTop, clamp((y - U.yBo
 const WGSL_SIM = WGSL_COMMON + /* wgsl */ `
 @group(0) @binding(0) var<uniform> U: SimU;
 @group(0) @binding(1) var<storage, read_write> gi: array<atomic<i32>>;   // 누적용 정수 (고정소수점)
-@group(0) @binding(2) var<storage, read_write> gf: array<f32>;           // u, v, uPrev, vPrev
+@group(0) @binding(2) var<storage, read_write> gf: array<f32>;           // u, v, uPrev, vPrev (면마다), 그 뒤 압력 p (칸마다)
 @group(0) @binding(3) var<storage, read_write> slots: array<u32>;
 @group(0) @binding(4) var<storage, read_write> stats: array<atomic<u32>>;
 @group(1) @binding(0) var<storage, read_write> pin: array<P>;
@@ -347,7 +351,7 @@ fn clearAll(@builtin(global_invocation_id) g: vec3u) {
   if (idx < U.nfx * U.nfy) { atomicStore(&gi[U.o2.y + idx], 0); }
 }
 
-// 중력·손의 힘을 주고 옮깁니다
+// 손의 힘을 주고 옮깁니다. 중력은 격자에서 줍니다 (격자 밖으로 날아간 물만 여기서 직접)
 @compute @workgroup_size(256)
 fn integrate(@builtin(global_invocation_id) g: vec3u) {
   let i = g.x;
@@ -355,7 +359,8 @@ fn integrate(@builtin(global_invocation_id) g: vec3u) {
   var p = pin[i];
   var v = p.vel;
   var pos = p.pos;
-  v.y -= U.grav * U.dt;
+  if (pos.y >= 1.0) { v.y -= U.grav * U.dt; }
+  v *= 1.0 - U.damp * U.dt;   // 약한 전체 감쇠 — 출렁임은 몇 초 가고, 잔떨림은 가라앉습니다
   if (U.grabOn > 0.5) {
     let d = pos - U.hand;
     let r2 = dot(d, d);
@@ -410,6 +415,7 @@ fn separate(@builtin(global_invocation_id) g: vec3u) {
   let ci = clamp(i32(pos.x * U.invfh), 0, i32(U.nfx) - 1);
   let cj = clamp(i32(pos.y * U.invfh), 0, i32(U.nfy) - 1);
   let md = 2.0 * U.pr;
+  let td = 2.3 * U.pr;   // 이 안쪽은 당기지 않습니다 — 가만히 있는 물이 밀고 당기며 떨지 않게
   let cd = 3.0 * U.pr;
   var disp = vec2f(0.0);
   for (var dj = -1; dj <= 1; dj++) {
@@ -427,7 +433,7 @@ fn separate(@builtin(global_invocation_id) g: vec3u) {
         if (r2 < 1e-10 || r2 > cd * cd) { continue; }
         let dist = sqrt(r2);
         if (dist < md) { disp += d * (0.5 * (md - dist) / dist) * U.sepK; }
-        else { disp -= d * (U.tension * 0.0012 * (1.0 - (dist - md) / (cd - md)) * md / dist); }
+        else if (dist > td) { disp -= d * (U.tension * 0.0012 * (1.0 - (dist - td) / (cd - td)) * md / dist); }
       }
     }
   }
@@ -507,13 +513,23 @@ fn gridVel(@builtin(global_invocation_id) g: vec3u) {
   gf[2u * n + idx] = u;
   var v = 0.0;
   let wv = atomicLoad(&gi[U.o.z + idx]);
+  let solidV = ctype(i, j - 1) == SOLID || ctype(i, j) == SOLID;
   if (wv > 0 && i < i32(U.nx)) { v = f32(atomicLoad(&gi[U.o.y + idx])) / f32(wv); }
-  if (ctype(i, j - 1) == SOLID || ctype(i, j) == SOLID) { v = 0.0; }
+  if (solidV) { v = 0.0; }
+  gf[3u * n + idx] = v;                       // 압력 풀기 전 (FLIP 차분의 기준)
+  if (wv > 0 && !solidV) { v -= U.grav * U.dt; }   // 중력은 여기서
   gf[n + idx] = v;
-  gf[3u * n + idx] = v;
+  // 압력은 지난 스텝 값에서 이어 풉니다(warm start). 물이 아닌 칸은 0 (공기 = 자유 표면, 벽은 쓰이지 않음)
+  if (idx < U.nx * U.ny && atomicLoad(&gi[U.o2.x + idx]) != FLUID) { gf[4u * n + idx] = 0.0; }
 }
 
-// 비압축 조건: 칸의 발산을 0 으로 (red-black Gauss–Seidel, 과완화).
+fn pAt(i: i32, j: i32) -> f32 {
+  if (i < 0 || j < 0 || i >= i32(U.nx) || j >= i32(U.ny)) { return 0.0; }
+  return gf[4u * gn() + cid(i, j)];
+}
+
+// 압력 푸아송 풀이: 칸의 발산을 0 으로 만드는 압력 p 를 red-black Gauss–Seidel(과완화)로 풉니다.
+// 속도는 그대로 두고 p 만 고치므로, 지난 스텝의 p 에서 이어 풀 수 있습니다.
 // 입자가 몰린 칸은 발산을 음수로 쳐서 밀어냅니다 — 물이 눌려 줄어들지 않게
 @compute @workgroup_size(16, 16)
 fn solve(@builtin(global_invocation_id) g: vec3u) {
@@ -529,19 +545,34 @@ fn solve(@builtin(global_invocation_id) g: vec3u) {
   let s = sx0 + sx1 + sy0 + sy1;
   if (s == 0.0) { return; }
   let n = gn();
-  let iu0 = fid(i, j);
-  let iu1 = fid(i + 1, j);
-  let iv0 = n + fid(i, j);
-  let iv1 = n + fid(i, j + 1);
-  var div = gf[iu1] - gf[iu0] + gf[iv1] - gf[iv0];
+  var div = gf[fid(i + 1, j)] - gf[fid(i, j)] + gf[n + fid(i, j + 1)] - gf[n + fid(i, j)];
   let dens = f32(atomicLoad(&gi[U.o.w + cid(i, j)])) / FX;
   let comp = dens - U.rest;
   if (comp > 0.0) { div -= U.kDens * comp; }
-  let p = -div / s * U.over;
-  gf[iu0] -= sx0 * p;
-  gf[iu1] += sx1 * p;
-  gf[iv0] -= sy0 * p;
-  gf[iv1] += sy1 * p;
+  let sum = sx0 * pAt(i - 1, j) + sx1 * pAt(i + 1, j) + sy0 * pAt(i, j - 1) + sy1 * pAt(i, j + 1);
+  let pc = 4u * n + cid(i, j);
+  let pOld = gf[pc];
+  gf[pc] = pOld + U.over * ((sum - div) / s - pOld);
+}
+
+// 압력 기울기만큼 면 속도를 고칩니다. 벽에 붙은 면은 0 그대로
+@compute @workgroup_size(256)
+fn applyP(@builtin(global_invocation_id) g: vec3u) {
+  let idx = g.x;
+  let n = gn();
+  if (idx >= n) { return; }
+  let i = i32(idx % (U.nx + 1u));
+  let j = i32(idx / (U.nx + 1u));
+  if (j < i32(U.ny)) {
+    let a = ctype(i - 1, j);
+    let b = ctype(i, j);
+    if (a != SOLID && b != SOLID && (a == FLUID || b == FLUID)) { gf[idx] -= pAt(i, j) - pAt(i - 1, j); }
+  }
+  if (i < i32(U.nx)) {
+    let a = ctype(i, j - 1);
+    let b = ctype(i, j);
+    if (a != SOLID && b != SOLID && (a == FLUID || b == FLUID)) { gf[n + idx] -= pAt(i, j) - pAt(i, j - 1); }
+  }
 }
 
 // 격자 → 입자: PIC 와 FLIP 을 섞습니다. 공기와만 닿은 면은 빼고 평균합니다
@@ -591,6 +622,7 @@ fn g2p(@builtin(global_invocation_id) g: vec3u) {
       d += w; pic += w * gf[n + idx]; corr += w * (gf[n + idx] - gf[3u * n + idx]);
     }
     if (d > 0.0) { v.y = mix(pic / d, v.y + corr / d, U.flip); }
+    else { v.y -= U.grav * U.dt; }   // 격자에 닿지 않은 외톨이 물방울
   }
   let ci = clamp(i32(pos.x * U.invh), 0, nx - 1);
   let cj = clamp(i32(pos.y * U.invh), 0, ny - 1);
@@ -629,7 +661,7 @@ fn surface(@builtin(global_invocation_id) g: vec3u) {
   let x = g.x;
   let dim = textureDimensions(densTex);
   if (x >= dim.x) { return; }
-  let yBotPx = i32((1.0 - U.yBot) * f32(dim.y));
+  let yBotPx = min(i32((1.0 - U.yBot) * f32(dim.y)), i32(dim.y) - 1);
   var gap = 0;
   var top = -1;      // 본체의 맨 윗줄
   var inBody = false;
@@ -713,16 +745,10 @@ fn bgColor(uv: vec2f) -> vec3f {
   return c;
 }
 
-// 버킷 안쪽 뒷벽: 위가 밝고, 세로 결과 가로 눈금이 있어 굴절이 보입니다
+// 상자 뒷벽: 위가 밝고 아래가 어두운 민무늬. 굴절은 밝기 차와 커스틱으로 보입니다
 fn backWall(w: vec2f) -> vec3f {
-  let t = clamp((w.y - U.yBot) / (1.0 - U.yBot), 0.0, 1.0);
-  var c = mix(L.wallCol.rgb * 0.62, L.wallCol.rgb * 1.02, t);
-  c *= 1.0 + 0.012 * sin(w.x * 80.0);
-  let gy = abs(fract(w.y * 10.0 + 0.5) - 0.5) * 0.1;
-  c *= 1.0 - 0.16 * (1.0 - smoothstep(0.0, 0.006, gy));
-  let tick = abs(fract(w.y * 20.0 + 0.5) - 0.5) * 0.05;
-  let tx = abs(w.x - U.aspect * 0.5);
-  c *= 1.0 - 0.1 * (1.0 - smoothstep(0.0, 0.004, tick)) * smoothstep(0.06, 0.0, abs(tx - hwAt(w.y) + 0.07));
+  let t = clamp(w.y, 0.0, 1.0);
+  let c = mix(L.wallCol.rgb * 0.6, L.wallCol.rgb * 1.02, t);
   let lit = 0.72 + 0.32 * t * L.sun.z + 0.1 * max(L.sun.x * (w.x - U.aspect * 0.5), 0.0);
   return c * lit;
 }
@@ -765,26 +791,7 @@ fn toSrgb(c: vec3f) -> vec3f {
   let w = vec2f(o.uv.x * A, 1.0 - o.uv.y);
   let cx = A * 0.5;
   let hwI = hwAt(w.y);
-  let hwO = hwI + U.wallT;
-  let inside = w.y > U.yBot && abs(w.x - cx) < hwI;
   var col: vec3f;
-  if (!inside) {
-    let inWall = w.y > U.yBot - U.wallT && abs(w.x - cx) < hwO;
-    if (inWall) {
-      // 잘린 벽의 단면: 평평한 무광, 안쪽 모서리에 가는 어두운 선
-      let dIn = max(abs(w.x - cx) - hwI, U.yBot - w.y);
-      let edge = 1.0 - smoothstep(0.0, 0.006, dIn);
-      let bevel = smoothstep(0.0, U.wallT, dIn);
-      col = L.floorCol.rgb * (1.08 - 0.25 * edge + 0.06 * bevel);
-    } else {
-      col = bgColor(o.uv);
-      // 버킷 아래 바닥 그늘
-      let under = smoothstep(0.08, 0.0, (U.yBot - U.wallT) - w.y) * smoothstep(hwO + 0.12, hwO, abs(w.x - cx));
-      col *= 1.0 - 0.3 * under;
-    }
-    return vec4f(toSrgb(softClip(col)), 1.0);
-  }
-
   let bgw = backWall(w);
   let s = textureSampleLevel(densTex, samp, o.uv, 0.0);
   let dens = s.r;
@@ -809,8 +816,8 @@ fn toSrgb(c: vec3f) -> vec3f {
   // 굴절: 법선만큼 뒷벽을 비틀어 읽습니다. 얇은 물방울은 더 세게
   let off = n.xy * (0.03 + 0.02 * exp(-depth * 20.0));
   var wr = w + off;
-  wr.y = max(wr.y, U.yBot + 0.002);
-  wr.x = cx + clamp(wr.x - cx, -hwAt(wr.y) + 0.002, hwAt(wr.y) - 0.002);
+  wr.y = clamp(wr.y, 0.002, 0.998);
+  wr.x = cx + clamp(wr.x - cx, -hwI + 0.002, hwI - 0.002);
   var bg = backWall(wr) * caustic(wr, depth);
   // 깊이 색: 지난 길이만큼 빨강이 먼저 빠져 청록 → 남청
   let absorb = exp(-L.waterAbs.rgb * depth * 3.2);
@@ -861,7 +868,7 @@ function layoutGrid(aspect) {
   const h = 1 / ny;
   Object.assign(grid, {
     nx, ny, h, aspect,
-    hwTop: 0.5 * aspect - WALL_T, hwBot: 0.5 * aspect - WALL_T - 0.07 * aspect,
+    hwTop: 0.5 * aspect, hwBot: 0.5 * aspect,
     nfx: nx * 2, nfy: ny * 2 + 16, fh: h / 2,
     gn: (nx + 1) * (ny + 1), nc: nx * ny, nf: nx * 2 * (ny * 2 + 16),
   });
@@ -871,7 +878,7 @@ const hwAt = (y) => lerp(grid.hwBot, grid.hwTop, clamp((y - YBOT) / (1 - YBOT), 
 
 // 물을 처음 채웁니다: 격자 간격의 절반으로 바닥부터 수면선까지
 function initialParticles() {
-  const s = grid.h / 2, pr = 0.3 * grid.h, cx = grid.aspect / 2;
+  const pr = PR_H * grid.h, s = 2 * pr, cx = grid.aspect / 2;
   const out = [];
   let rnd = 12345;
   const r = () => { rnd = (rnd * 1664525 + 1013904223) >>> 0; return rnd / 4294967296 - 0.5; };
@@ -879,7 +886,7 @@ function initialParticles() {
     const hw = hwAt(y) - pr;
     for (let x = cx - hw + s * 0.5; x < cx + hw; x += s) {
       if (out.length >= NP_MAX * 8) break;
-      out.push(x + r() * s * 0.3, y + r() * s * 0.3, 0, 0, 0, 0, 0, 0);
+      out.push(x + r() * s * 0.1, y + r() * s * 0.1, 0, 0, 0, 0, 0, 0);
     }
   }
   return new Float32Array(out);
@@ -907,7 +914,7 @@ async function initGPU() {
   const renMod = await compile(WGSL_RENDER, 'render');
 
   const U = GPUBufferUsage, S = GPUShaderStage;
-  const simU = device.createBuffer({ size: 176, usage: U.UNIFORM | U.COPY_DST });
+  const simU = device.createBuffer({ size: 192, usage: U.UNIFORM | U.COPY_DST });
   const lookU = device.createBuffer({ size: 176, usage: U.UNIFORM | U.COPY_DST });
   const statsBuf = device.createBuffer({ size: 32, usage: U.STORAGE | U.COPY_DST | U.COPY_SRC });
   const statsRead = device.createBuffer({ size: 32, usage: U.MAP_READ | U.COPY_DST });
@@ -953,7 +960,7 @@ async function initGPU() {
   const P = {
     clearAll: cs('clearAll'), integrate: cs('integrate'), countFine: cs('countFine'), separate: cs('separate'),
     p2g: cs('p2g'), gridVel: cs('gridVel'), solve0: cs('solve', { PARITY: 0 }), solve1: cs('solve', { PARITY: 1 }),
-    g2p: cs('g2p'), remap: cs('remap'),
+    applyP: cs('applyP'), g2p: cs('g2p'), remap: cs('remap'),
     surface: device.createComputePipeline({ layout: device.createPipelineLayout({ bindGroupLayouts: [surfBgl] }), compute: { module: surfMod, entryPoint: 'surface' } }),
     splat: device.createRenderPipeline({
       layout: device.createPipelineLayout({ bindGroupLayouts: [splatBgl] }),
@@ -976,7 +983,7 @@ async function initGPU() {
     simBgl0, simBgl1, surfBgl, splatBgl, compBgl,
     cur: 0, gridBufs: null, offsets: null, g0: null, g1: null, splatG: null, compG: null, surfG: null,
     targets: null, w: 0, h: 0, acc: 0, statsPending: false, nsubLast: 1, remapScale: 0,
-    simData: new ArrayBuffer(176), lookData: new Float32Array(44),
+    simData: new ArrayBuffer(192), lookData: new Float32Array(44),
     stats: { held: 0, spray: 0, level: WATERLINE, maxV: 0 },
   };
   device.lost.then((e) => {
@@ -995,8 +1002,8 @@ function buildGrid(refill, oldAspect) {
   if (gpu.gridBufs) for (const b of Object.values(gpu.gridBufs)) b.destroy();
   const giLen = 4 * grid.gn + 2 * grid.nc + grid.nf;
   gpu.gridBufs = {
-    gi: d.createBuffer({ size: giLen * 4, usage: U.STORAGE | U.COPY_DST }),
-    gf: d.createBuffer({ size: 4 * grid.gn * 4, usage: U.STORAGE | U.COPY_DST }),
+    gi: d.createBuffer({ size: giLen * 4, usage: U.STORAGE | U.COPY_DST | U.COPY_SRC }),
+    gf: d.createBuffer({ size: (4 * grid.gn + grid.nc) * 4, usage: U.STORAGE | U.COPY_DST | U.COPY_SRC }),
     slots: d.createBuffer({ size: grid.nf * K_SLOTS * 4, usage: U.STORAGE | U.COPY_DST }),
   };
   gpu.offsets = { uW: grid.gn, vSum: 2 * grid.gn, vW: 3 * grid.gn, dens: 4 * grid.gn, cellType: 4 * grid.gn + grid.nc, fineCnt: 4 * grid.gn + 2 * grid.nc };
@@ -1114,18 +1121,19 @@ function writeSimU(nsub) {
   f[8] = grid.aspect; f[9] = grid.hwTop; f[10] = grid.hwBot; f[11] = YBOT;
   // 점성: FLIP 비율을 낮춰 PIC 쪽으로 (수치 감쇠가 곧 점성)
   // 밀도 보정·과완화는 60Hz 한 번 풀이 기준 값이라, 300Hz 서브스텝에서는 그만큼 약하게 겁니다
-  f[12] = lerp(tune.flipMin, tune.flipMax, settings.visc); f[13] = PPC; f[14] = tune.kDens; f[15] = tune.over;
+  f[12] = lerp(tune.flipMin, tune.flipMax, settings.visc); f[13] = PPC * tune.restMul; f[14] = tune.kDens; f[15] = tune.over;
   f[16] = hand.x; f[17] = hand.y;
   const hs = Math.hypot(hand.vx, hand.vy), hk = hs > tune.handCap ? tune.handCap / hs : 1;
   f[18] = hand.vx * hk; f[19] = hand.vy * hk;
   f[20] = grabR(); f[21] = hand.on ? 1 : 0; f[22] = STIR_R; f[23] = tune.stirK;
-  f[24] = 0.3 * grid.h; f[25] = settings.tension; f[26] = tune.sepK; f[27] = tune.maxV;
+  f[24] = PR_H * grid.h; f[25] = settings.tension; f[26] = tune.sepK; f[27] = tune.maxV;
   u[28] = grid.nfx; u[29] = grid.nfy; f[30] = grid.fh; f[31] = 1 / grid.fh;
   u[32] = o.uW; u[33] = o.vSum; u[34] = o.vW; u[35] = o.dens;
   // 잡을 수 있는 양: 반지름 원의 넓이만큼 (지난 프레임의 잡은 수로 가늠)
   const cap = (Math.PI * grabR() ** 2) / (grid.h * grid.h / PPC) * 1.15;
   u[36] = o.cellType; u[37] = o.fineCnt; u[38] = gpu.stats.held < cap ? 1 : 0; u[39] = 0;
-  f[40] = 1.3 * grid.h; f[41] = simTime; f[42] = WALL_T; f[43] = gpu.remapScale || 1;
+  f[40] = 1.3 * grid.h; f[41] = simTime; f[42] = WALL_T; f[43] = 1;
+  f[44] = tune.damp;
   gpu.device.queue.writeBuffer(gpu.simU, 0, b);
 }
 
@@ -1195,6 +1203,7 @@ function frame(now) {
       pass.setPipeline(P.solve0); pass.dispatchWorkgroups(wgX, wgY);
       pass.setPipeline(P.solve1); pass.dispatchWorkgroups(wgX, wgY);
     }
+    pass.setPipeline(P.applyP); pass.dispatchWorkgroups(wgG);
     pass.setPipeline(P.g2p); pass.dispatchWorkgroups(wgP);
   }
   pass.end();
@@ -1346,6 +1355,23 @@ window.aquaVessel = {
     grid.np = n;
     gpu.device.queue.writeBuffer(gpu.parts[gpu.cur], 0, out);
     return n;
+  },
+  // 확인용: 격자 속도(u, v)와 칸 종류를 읽어 발산을 잽니다
+  async readDivergence() {
+    const d = gpu.device, gn = grid.gn, nc = grid.nc;
+    const rb = (buf, size) => { const b = d.createBuffer({ size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }); const e = d.createCommandEncoder(); e.copyBufferToBuffer(buf, 0, b, 0, size); d.queue.submit([e.finish()]); return b; };
+    const bf = rb(gpu.gridBufs.gf, (4 * gn + nc) * 4), bi = rb(gpu.gridBufs.gi, (gpu.offsets.cellType + nc) * 4);
+    await bf.mapAsync(GPUMapMode.READ); await bi.mapAsync(GPUMapMode.READ);
+    const gf = new Float32Array(bf.getMappedRange().slice(0)), gi = new Int32Array(bi.getMappedRange().slice(0));
+    bf.unmap(); bi.unmap(); bf.destroy(); bi.destroy();
+    const nx = grid.nx, ny = grid.ny, fid = (i, j) => j * (nx + 1) + i;
+    let n = 0, sum = 0, mx = 0, sumV = 0;
+    for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+      if (gi[gpu.offsets.cellType + j * nx + i] !== 1) continue;
+      const div = gf[fid(i + 1, j)] - gf[fid(i, j)] + gf[gn + fid(i, j + 1)] - gf[gn + fid(i, j)];
+      n++; sum += Math.abs(div); if (Math.abs(div) > mx) mx = Math.abs(div); sumV += Math.abs(gf[gn + fid(i, j)]);
+    }
+    return { fluidCells: n, meanAbsDiv: sum / n, maxAbsDiv: mx, meanAbsV: sumV / n };
   },
   // 입자 전부 읽기 (pos·vel·off·held, 입자마다 8 개 실수)
   async readParticles() {
