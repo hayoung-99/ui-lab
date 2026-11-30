@@ -1290,7 +1290,7 @@ function soundInit() {
   const src = ctx.createBufferSource();
   src.buffer = buf; src.loop = true;
   const lp = ctx.createBiquadFilter();
-  lp.type = 'lowpass'; lp.frequency.value = 180; lp.Q.value = 0.5;
+  lp.type = 'lowpass'; lp.frequency.value = 260; lp.Q.value = 0.6;
   const g = ctx.createGain();
   g.gain.value = 0;
   src.connect(lp).connect(g).connect(master);
@@ -1325,7 +1325,7 @@ function bubble(t, f0, amp, rise = 0.5, tauMul = 1) {
   o.start(t); o.stop(t + tau * 7 + 0.02);
 }
 // 짧은 물결 소음: 물이 갈라지거나 겹칠 때의 쏴 하는 결
-function noiseBurst(t, dur, f0, f1, q, amp, type = 'bandpass') {
+function noiseBurst(t, dur, f0, f1, q, amp, type = 'bandpass', atk = Math.min(0.008, dur * 0.2)) {
   const ctx = sound.ctx;
   const src = ctx.createBufferSource();
   src.buffer = sound.noiseBuf;
@@ -1335,7 +1335,7 @@ function noiseBurst(t, dur, f0, f1, q, amp, type = 'bandpass') {
   filt.frequency.exponentialRampToValueAtTime(f1, t + dur);
   const g = ctx.createGain();
   g.gain.setValueAtTime(0.0001, t);
-  g.gain.exponentialRampToValueAtTime(amp, t + Math.min(0.008, dur * 0.2));
+  g.gain.exponentialRampToValueAtTime(amp, t + atk);
   g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
   src.connect(filt).connect(g).connect(sound.master);
   src.start(t, Math.random() * 1.5); src.stop(t + dur + 0.02);
@@ -1345,14 +1345,14 @@ function noiseBurst(t, dur, f0, f1, q, amp, type = 'bandpass') {
 function playSplash(k) {
   if (!sound.ctx || !sound.on) return;
   const t = sound.ctx.currentTime;
-  noiseBurst(t, 0.1 + 0.25 * k, 2200, 350, 0.7, 0.18 + 0.35 * k, 'lowpass');
-  noiseBurst(t + 0.01, 0.06 + 0.1 * k, 900, 2600, 1.0, 0.1 + 0.2 * k);
+  noiseBurst(t, 0.12 + 0.3 * k, 1600, 300, 0.7, 0.2 + 0.4 * k, 'lowpass');
+  noiseBurst(t + 0.02, 0.25 + 0.3 * k, 350, 900, 0.9, 0.12 + 0.2 * k, 'bandpass', 0.04);
   bubble(t, 95, 0.12 + 0.25 * k, -0.35, 2.2);
-  const n = Math.round(18 + 80 * k);
+  const n = Math.round(14 + 50 * k);
   for (let i = 0; i < n; i++) {
     const dt = Math.pow(Math.random(), 1.4) * (0.2 + 0.45 * k);
-    const f = logRand(170 + 250 * (1 - k), 2600);
-    bubble(t + dt, f, (0.025 + 0.07 * Math.random()) * (0.6 + 0.8 * k), 0.3 + Math.random() * 0.7);
+    const f = logRand(160 + 200 * (1 - k), 1600);
+    bubble(t + dt, f, (0.02 + 0.06 * Math.random()) * (0.6 + 0.8 * k), 0.3 + Math.random() * 0.6);
   }
   const m = 2 + Math.round(4 * k);
   for (let i = 0; i < m; i++) bubble(t + 0.12 + Math.random() * (0.25 + 0.4 * k), logRand(130, 330), 0.07 + 0.1 * k, 0.15, 1.6);
@@ -1362,9 +1362,9 @@ function playSplash(k) {
 function playPlip(k) {
   if (!sound.ctx || !sound.on) return;
   const t = sound.ctx.currentTime;
-  const f = logRand(650, 2300);
-  noiseBurst(t, 0.012, 3000, 6000, 0.7, 0.03 + 0.04 * k, 'highpass');
-  bubble(t + 0.003, f, 0.05 + 0.12 * k, 0.9 + Math.random() * 0.5);
+  const f = logRand(380, 1300);
+  noiseBurst(t, 0.02, 1500, 3000, 0.7, 0.02 + 0.03 * k, 'highpass');
+  bubble(t + 0.003, f, 0.04 + 0.1 * k, 0.7 + Math.random() * 0.4);
   if (Math.random() < 0.45) bubble(t + 0.03 + Math.random() * 0.05, f * (0.5 + Math.random() * 0.3), 0.03 + 0.05 * k, 0.6);
   sound.counts.plip++;
 }
@@ -1378,19 +1378,29 @@ function playGlug() {
   for (let i = 0; i < 6; i++) bubble(t + Math.random() * 0.25, logRand(500, 1600), 0.03, 0.6);
   sound.counts.glug++;
 }
-// 찰랑임: 물이 움직이는 만큼 작은 방울과 짧은 물결 소음을 무작위로 뿌리고, 낮은 웅웅거림을 깝니다
+// 찰랑임: 욕조에서 몸을 움직일 때 같은 물 움직임. 물이 쓸리는 중저음 너울(0.3~0.8초)이 주를 이루고,
+// 그 위에 짧은 물결 결, 가끔 작은 방울과 꿀럭이는 큰 방울이 섞입니다. 낮은 웅웅거림을 밑에 깝니다
 function sloshTick(agit, dt, t) {
   const spawn = (rate, fn) => { let n = rate * dt; while (n > 0) { if (Math.random() < n) fn(); n -= 1; } };
-  spawn(agit * 50, () => bubble(t + Math.random() * dt, logRand(260 + 400 * (1 - agit), 2400), (0.015 + 0.05 * Math.random()) * (0.4 + agit), 0.35 + Math.random() * 0.5));
-  spawn(agit * 10, () => noiseBurst(t + Math.random() * dt, 0.05 + Math.random() * 0.1, logRand(500, 1400), logRand(600, 2000), 1.1, 0.03 + 0.08 * agit));
-  spawn(agit * agit * 3, () => bubble(t + Math.random() * dt, logRand(140, 320), 0.05 + 0.06 * agit, 0.2, 1.5));
+  // 너울: 천천히 부풀었다 지는 소음, 높이가 오르거나 내립니다
+  spawn(2 + agit * 5, () => {
+    const dur = 0.3 + Math.random() * 0.5, up = Math.random() < 0.5;
+    const fa = logRand(220, 520), fb = logRand(500, 1300);
+    noiseBurst(t + Math.random() * dt, dur, up ? fa : fb, up ? fb : fa, 0.9, (0.06 + 0.2 * Math.random()) * (0.3 + agit), 'bandpass', dur * 0.35);
+  });
+  // 물결 결: 짧고 거친 쏴
+  spawn(agit * 8, () => noiseBurst(t + Math.random() * dt, 0.06 + Math.random() * 0.12, logRand(400, 1000), logRand(500, 1600), 1.0, 0.03 + 0.07 * agit));
+  // 작은 방울: 드물게, 낮은 쪽으로
+  spawn(agit * 14, () => bubble(t + Math.random() * dt, logRand(230, 1000), (0.012 + 0.04 * Math.random()) * (0.4 + agit), 0.3 + Math.random() * 0.4));
+  // 꿀럭이는 큰 방울
+  spawn(agit * agit * 5, () => bubble(t + Math.random() * dt, logRand(110, 280), 0.05 + 0.07 * agit, 0.2, 1.6));
 }
 function soundUpdate(dt) {
   if (!sound.ctx || !sound.on) return;
   const st = gpu.stats, ctx = sound.ctx;
   const target = paused ? 0 : clamp(st.meanSp / 1.2, 0, 1);
   sound.agit += (target - sound.agit) * (1 - Math.exp(-dt * 6));
-  sound.rumbleGain.gain.setTargetAtTime(Math.pow(sound.agit, 1.6) * 0.4, ctx.currentTime, 0.06);
+  sound.rumbleGain.gain.setTargetAtTime(Math.pow(sound.agit, 1.5) * 0.5, ctx.currentTime, 0.06);
   if (sound.agit > 0.03 && !paused) sloshTick(sound.agit, dt, ctx.currentTime);
   const now = performance.now() / 1000;
   const dS = st.spray - sound.prevSpray;
@@ -1409,15 +1419,16 @@ function playSloshDemo() {
   const src = ctx.createBufferSource();
   src.buffer = sound.noiseBuf; src.loop = true;
   const lp = ctx.createBiquadFilter();
-  lp.type = 'lowpass'; lp.frequency.value = 180;
+  lp.type = 'lowpass'; lp.frequency.value = 260;
   const g = ctx.createGain();
   g.gain.setValueAtTime(0.0001, t0);
-  g.gain.exponentialRampToValueAtTime(0.35, t0 + 0.4);
+  g.gain.exponentialRampToValueAtTime(0.45, t0 + 0.4);
   g.gain.exponentialRampToValueAtTime(0.0001, t0 + 1.9);
   src.connect(lp).connect(g).connect(sound.master);
   src.start(t0); src.stop(t0 + 2.0);
   for (let t = 0; t < 1.9; t += 1 / 60) {
     const agit = t < 0.4 ? t / 0.4 : Math.max(0, 1 - (t - 0.4) / 1.5);
+    if (agit <= 0) { continue; }
     sloshTick(agit, 1 / 60, t0 + t);
   }
 }
