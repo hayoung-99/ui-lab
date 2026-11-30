@@ -101,6 +101,8 @@
   input[type='range']:focus-visible { outline: 2px solid var(--focus); outline-offset: 4px; }
 
   .buttons { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; }
+  .sfx { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
+  .sfx .btn { padding: 6px 2px; font-size: 11px; }
   .btn {
     border: 1px solid var(--line); background: var(--chip); color: var(--ink-strong);
     border-radius: 999px; padding: 7px 6px; font: inherit; font-size: 12px; cursor: pointer;
@@ -142,7 +144,7 @@
     <div class="panel-head">
       <div>
         <p class="label">Aqua Vessel</p>
-        <p class="sub">WebGPU · WGSL · FLIP 입자 유체</p>
+        <p class="sub">WebGPU · WGSL · FLIP</p>
       </div>
       <div class="head-btns">
         <button type="button" class="toggle" id="b-sound" aria-pressed="true" title="M">소리 켬</button>
@@ -173,6 +175,16 @@
         <label class="slider"><div class="row"><span><span class="name">중력</span><span class="en">Gravity</span></span><output id="o-grav">9.8 m/s²</output></div>
           <input type="range" id="s-grav" min="0" max="100" value="50" /></label>
       </div>
+
+      <fieldset>
+        <legend class="label">소리 미리듣기</legend>
+        <div class="sfx">
+          <button type="button" class="btn" data-sfx="slosh">찰랑임</button>
+          <button type="button" class="btn" data-sfx="splash">첨벙</button>
+          <button type="button" class="btn" data-sfx="plip">똑·톡</button>
+          <button type="button" class="btn" data-sfx="glug">꿀럭</button>
+        </div>
+      </fieldset>
 
       <div class="buttons">
         <button type="button" class="btn" id="b-pause" aria-pressed="false" title="Space">일시정지</button>
@@ -1378,6 +1390,35 @@ function soundUpdate(dt) {
   else if (dS < -6 && now - sound.lastPlip > 0.08 && Math.random() < 0.35) { playPlip(clamp(-dS / 30, 0.2, 1)); sound.lastPlip = now; }
 }
 $('b-sound').addEventListener('click', () => { soundResume(); setSound(!sound.on); });
+// 미리듣기: 찰랑임은 연속음이라 1.5초 동안 커졌다 잦아드는 모양으로 들려줍니다
+function playSloshDemo() {
+  if (!sound.ctx || !sound.on) return;
+  const ctx = sound.ctx, t = ctx.currentTime;
+  const src = ctx.createBufferSource();
+  src.buffer = sound.noiseBuf; src.loop = true;
+  const bp = ctx.createBiquadFilter();
+  bp.type = 'bandpass'; bp.Q.value = 0.8;
+  bp.frequency.setValueAtTime(400, t);
+  bp.frequency.linearRampToValueAtTime(1150, t + 0.5);
+  bp.frequency.linearRampToValueAtTime(400, t + 1.5);
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(0.45, t + 0.4);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + 1.6);
+  src.connect(bp).connect(g).connect(sound.master);
+  src.start(t); src.stop(t + 1.7);
+}
+const SFX = {
+  slosh: playSloshDemo,
+  splash: () => playSplash(0.7),
+  plip: () => { playPlip(0.8); setTimeout(() => playPlip(0.5), 140); setTimeout(() => playPlip(0.3), 330); },
+  glug: playGlug,
+};
+document.querySelectorAll('[data-sfx]').forEach((b) => b.addEventListener('click', () => {
+  soundResume();
+  if (!sound.on) setSound(true);
+  SFX[b.dataset.sfx]();
+}));
 document.addEventListener('visibilitychange', () => { if (sound.ctx) { if (document.hidden) sound.ctx.suspend(); else if (sound.on) sound.ctx.resume(); } });
 
 /* ── 패널 ────────────────────────────────────────────────────────────────── */
