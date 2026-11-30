@@ -239,7 +239,7 @@ const WALL_T = 0.0;            // 벽을 그리지 않습니다
 const settings = { visc: 0.3, tension: 0.6, grav: 0.5, preset: 'morning' };
 // 물리 조절값 (확인용으로 콘솔에서 바꿀 수 있게 묶어 둡니다)
 // restMul: 격자와 입자 간격이 어긋나 칸마다 입자 수가 들쭉날쭉하므로, 보정 문턱을 평균보다 높여 가만히 있을 때는 걸리지 않게 합니다
-const tune = { kDens: 0.2, restMul: 1.1, sepK: 0.5, over: 1.9, iters: 40, flipMin: 0.995, flipMax: 0.85, stirK: 24, handCap: 9, maxV: 16, damp: 0.3, debug: 0 };
+const tune = { kDens: 0.2, restMul: 1.1, sepK: 0.5, over: 1.9, iters: 40, flipMin: 0.995, flipMax: 0.85, stirK: 24, handCap: 9, maxV: 16, damp: 0.6, debug: 0 };
 const gravity = () => settings.grav * 2 * 9.8 / (BUCKET_CM / 100);   // 50% = 9.8 m/s²
 
 /* ── 조명 ─────────────────────────────────────────────────────────────────── */
@@ -799,18 +799,25 @@ fn toSrgb(c: vec3f) -> vec3f {
   let surf = sY(w.x);
   // 수면선 아래는 입자 사이가 비어도 물입니다 (벽·바닥 옆 틈, 속의 구멍). 밀도는 수면 위 물방울에만 씁니다
   let below = smoothstep(surf, surf - 0.008, w.y);
-  let mask = max(smoothstep(THR - 0.1, THR + 0.1, dens), below);
+  // 수면선 근처는 밀도 대신 매끈한 수면 높이로 윤곽을 잡습니다 — 흐트러진 입자 배열이 울퉁불퉁하게 비치지 않게
+  let aboveLine = smoothstep(surf + 0.002, surf + 0.02, w.y);
+  let mask = max(smoothstep(THR - 0.1, THR + 0.1, dens) * aboveLine, below);
   if (mask < 0.002) { return vec4f(toSrgb(softClip(bgw)), 1.0); }
   let spd = s.g / max(dens, 1e-3);
   let e = L.dens.zw * 3.0;
   let gx = textureSampleLevel(densTex, samp, o.uv + vec2f(e.x, 0.0), 0.0).r - textureSampleLevel(densTex, samp, o.uv - vec2f(e.x, 0.0), 0.0).r;
   let gy = textureSampleLevel(densTex, samp, o.uv + vec2f(0.0, e.y), 0.0).r - textureSampleLevel(densTex, samp, o.uv - vec2f(0.0, e.y), 0.0).r;
   var grad = vec2f(gx / (2.0 * e.x * A), -gy / (2.0 * e.y));
-  // 단면의 속은 평평한 절단면입니다. 굽은 면은 가장자리(자유 표면)뿐이므로 속에서는 법선을 눕힙니다
-  grad *= 1.0 - mix(0.6, 0.85, below) * max(smoothstep(THR, THR + 1.4, dens), below);
+  // 단면의 속은 평평한 절단면입니다. 굽은 면은 자유 표면(수면선·공중의 물)뿐이므로 속에서는 법선을 완전히 눕힙니다
+  // — 물속에 생긴 빈 자리(공기 방울)가 굴절 고리로 보이지 않게
+  grad *= (1.0 - below) * (1.0 - 0.6 * smoothstep(THR, THR + 1.4, dens));
   // 벽에 닿은 물은 벽을 따라 평평합니다
   grad.x *= smoothstep(0.0, 0.035, hwI - abs(w.x - cx));
-  let n = normalize(vec3f(-grad, 160.0));
+  // 수면선 띠에서는 매끈한 수면의 기울기로 법선을 만듭니다
+  let es = 0.012;
+  let slope = (sY(w.x + es) - sY(w.x - es)) / (2.0 * es);
+  let lineBand = smoothstep(surf - 0.014, surf - 0.004, w.y) * (1.0 - smoothstep(surf + 0.004, surf + 0.016, w.y));
+  let n = normalize(normalize(vec3f(-grad, 160.0)) + vec3f(-slope * 0.7, 0.9, 1.1) * lineBand);
   // 수면 위 물 덩어리는 밀도(두께)만큼 깊이가 있는 셈입니다
   let depth = max(max(surf - w.y, 0.0), (1.0 - below) * smoothstep(THR, 3.0, dens) * 0.1);
   // 굴절: 법선만큼 뒷벽을 비틀어 읽습니다. 얇은 물방울은 더 세게
@@ -837,10 +844,10 @@ fn toSrgb(c: vec3f) -> vec3f {
   let spec = pow(max(dot(n, H), 0.0), 160.0) * 2.4 + pow(max(dot(n, H), 0.0), 24.0) * 0.12;
   water = mix(water, sky, f) + sunC * spec;
   // 거품: 빠르고 수면에 가까운 물은 하얗게
-  let foam = smoothstep(2.2, 5.0, spd) * smoothstep(0.1, 0.0, depth);
+  let foam = smoothstep(2.2, 5.0, spd) * smoothstep(0.1, 0.0, depth) * max(1.0 - below, lineBand);
   water = mix(water, vec3f(0.92, 0.95, 0.97), foam * 0.75);
   // 가장자리 림
-  let rim = (1.0 - smoothstep(THR, THR + 0.55, dens)) * 0.3;
+  let rim = (1.0 - smoothstep(THR, THR + 0.55, dens)) * 0.3 * (1.0 - below) + 0.06 * lineBand;
   water += (L.bgTop.rgb + sunC * 0.3) * rim;
   col = mix(bgw, water, mask);
   var sc = toSrgb(softClip(max(col, vec3f(0.0))));
