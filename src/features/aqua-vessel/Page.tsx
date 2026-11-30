@@ -13,19 +13,19 @@ type Keyword = string | { code: string };
 const KEYWORDS: { group: string; items: Keyword[] }[] = [
   {
     group: 'Rendering',
-    items: ['WebGPU', 'WGSL', '렌더 패스 6 + compute', 'MSAA 4×', 'rgba16float', '커스틱 512×315'],
-  },
-  {
-    group: 'Water',
-    items: ['공기·물 광선 추적', '굴절 · 전반사', 'Beer–Lambert 흡수', 'GGX 광택', 'Fresnel 림'],
+    items: ['WebGPU', 'WGSL', '밀도장 스플랫 ½해상도', '열마다 수면 찾기', '굴절 · 깊이 흡수', '커스틱 · Fresnel · 거품'],
   },
   {
     group: 'Physics',
-    items: ['수면 241×141 파동 · 300Hz', '표면장력 ∇⁴ · 점성', '물방울 240Hz', '2·3차 변형 모드', '총부피 보존'],
+    items: ['2D FLIP · GPU compute', '입자 약 5만 · 칸당 4', 'MAC 격자 ~240×136', '300Hz · 압력 red-black 30회', '입자 밀어내기 · 응집'],
+  },
+  {
+    group: 'Interaction',
+    items: ['잡기 (누른 시간만큼)', '끌기 · 던지기', '좌우 젓기 → 넘실', 'Viscosity · Tension · Gravity', '조명 3종'],
   },
   {
     group: 'Stack',
-    items: [{ code: 'aqua-vessel.html' }, 'HTML 한 장 · 88KB', '외부 요청 0', '새 의존성 0', 'React 19 · iframe'],
+    items: [{ code: 'aqua-vessel.html' }, 'HTML 한 장 · 64KB', '외부 요청 0', '새 의존성 0', 'React 19 · iframe'],
   },
 ];
 
@@ -95,7 +95,7 @@ function VesselStage() {
       <div className="h-[min(78vh,720px)] min-h-[480px] overflow-hidden rounded-[40px] border border-white/50 bg-[#dcdcde] shadow-[inset_0_2px_10px_rgba(0,0,0,0.08),0_1px_0_rgba(255,255,255,0.6)] transition-colors dark:border-white/5 dark:bg-[#1d1d21] dark:shadow-[inset_0_2px_10px_rgba(0,0,0,0.5)]">
         <iframe
           ref={frame}
-          title="Aqua Vessel — WebGPU 물놀이"
+          title="Aqua Vessel — 물이 담긴 버킷의 단면 (WebGPU FLIP)"
           srcDoc={srcDoc}
           onLoad={() => frame.current?.contentWindow?.postMessage({ type: THEME_MESSAGE, theme }, '*')}
           className="block h-full w-full border-0"
@@ -103,8 +103,8 @@ function VesselStage() {
       </div>
       <div className="flex flex-wrap items-center justify-between gap-3 px-2">
         <p className="text-xs text-neutral-600 dark:text-neutral-400">
-          WebGPU 가 필요합니다 — Chrome·Edge 113 이상, Safari 26 이상. 처음 열 때 셰이더 준비에 몇 초 걸릴 수
-          있고, 무대 위에서 휠은 확대·축소입니다.
+          WebGPU 가 필요합니다 — Chrome·Edge 113 이상, Safari 26 이상. 물을 눌러 잡고 끌어 놓고, 물속을 좌우로
+          끌어 저어 보세요.
         </p>
         <button type="button" onClick={openStandalone} className={ghostPill}>
           새 창에서 크게 보기
