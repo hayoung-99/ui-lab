@@ -21,11 +21,11 @@ const KEYWORDS: { group: string; items: Keyword[] }[] = [
   },
   {
     group: 'Interaction',
-    items: ['잡기 (누른 시간만큼)', '끌기 · 던지기', '좌우 젓기 → 넘실', 'Viscosity · Tension · Gravity', '조명 3종', 'Web Audio 합성 소리'],
+    items: ['잡기 (누른 시간만큼)', '끌기 · 던지기', '좌우 젓기 → 넘실', 'Viscosity · Tension · Gravity', '조명 3종', '녹음 조각 14개 · 59KB 내장'],
   },
   {
     group: 'Stack',
-    items: [{ code: 'aqua-vessel.html' }, 'HTML 한 장 · 64KB', '외부 요청 0', '새 의존성 0', 'React 19 · iframe'],
+    items: [{ code: 'aqua-vessel.html' }, 'HTML 한 장 · 150KB', '외부 요청 0', '새 의존성 0', 'React 19 · iframe'],
   },
 ];
 
