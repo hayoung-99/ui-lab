@@ -59,6 +59,8 @@
     transition: background-color .2s, border-color .2s;
   }
   .panel-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .head-btns { display: flex; gap: 4px; flex: none; }
+  .toggle[aria-pressed='false'] { opacity: .55; text-decoration: line-through; }
   .label { margin: 0; font-size: 11px; font-weight: 600; letter-spacing: .1em; text-transform: uppercase; color: var(--ink-muted); }
   .sub { margin: 2px 0 0; font-size: 12px; color: var(--ink-muted); }
   .toggle {
@@ -142,7 +144,10 @@
         <p class="label">Aqua Vessel</p>
         <p class="sub">WebGPU · WGSL · FLIP 입자 유체</p>
       </div>
-      <button type="button" class="toggle" id="collapse" aria-expanded="true" aria-controls="panel-body">접기</button>
+      <div class="head-btns">
+        <button type="button" class="toggle" id="b-sound" aria-pressed="true" title="M">소리 켬</button>
+        <button type="button" class="toggle" id="collapse" aria-expanded="true" aria-controls="panel-body">접기</button>
+      </div>
     </div>
     <div class="panel-body" id="panel-body">
       <dl class="counts" aria-label="상태">
@@ -629,6 +634,7 @@ fn g2p(@builtin(global_invocation_id) g: vec3u) {
   let dens = f32(atomicLoad(&gi[U.o.w + cid(ci, cj)])) / FX;
   if (dens < 0.3 * U.rest) { atomicAdd(&stats[1], 1u); }
   atomicMax(&stats[4], u32(length(v) * 1000.0));
+  atomicAdd(&stats[5], u32(length(v) * 100.0));   // 평균 속도 (소리의 세기)
   p.vel = v;
   pin[k] = p;
 }
@@ -991,7 +997,7 @@ async function initGPU() {
     cur: 0, gridBufs: null, offsets: null, g0: null, g1: null, splatG: null, compG: null, surfG: null,
     targets: null, w: 0, h: 0, acc: 0, statsPending: false, nsubLast: 1, remapScale: 0,
     simData: new ArrayBuffer(192), lookData: new Float32Array(44),
-    stats: { held: 0, spray: 0, level: WATERLINE, maxV: 0 },
+    stats: { held: 0, spray: 0, level: WATERLINE, maxV: 0, meanSp: 0 },
   };
   device.lost.then((e) => {
     console.warn('[aqua-vessel] GPU 장치를 잃었습니다:', e.message);
@@ -1091,6 +1097,8 @@ function toWorld(cx, cy) {
 }
 function handDown(x, y, pid) {
   const [wx, wy] = toWorld(x, y);
+  soundResume();
+  if (wy < gpu.stats.level) playGlug();
   Object.assign(hand, { on: true, x: wx, y: wy, vx: 0, vy: 0, holdT: 0, lastT: performance.now() / 1000, lastX: wx, lastY: wy, pid });
   canvas.classList.add('holding');
 }
@@ -1236,16 +1244,144 @@ function frame(now) {
       const s = new Uint32Array(gpu.statsRead.getMappedRange().slice(0));
       gpu.statsRead.unmap();
       const n = gpu.nsubLast;
-      gpu.stats = { held: s[0] / n, spray: s[1] / n, level: s[3] ? s[2] / s[3] / 65536 : gpu.stats.level, maxV: s[4] / 1000 };
+      gpu.stats = { held: s[0] / n, spray: s[1] / n, level: s[3] ? s[2] / s[3] / 65536 : gpu.stats.level, maxV: s[4] / 1000, meanSp: s[5] / n / 100 / Math.max(grid.np, 1) };
       gpu.statsPending = false;
     }).catch(() => { gpu.statsPending = false; });
   }
   updateHud(dt);
+  soundUpdate(dt);
 }
+
+/* ── 소리 (Web Audio, 전부 합성 — 파일 없음) ────────────────────────────── */
+
+const $ = (id) => document.getElementById(id);
+const sound = { on: true, ctx: null, master: null, noiseBuf: null, sloshGain: null, sloshFilt: null, agit: 0, prevSpray: 0, lastSplash: 0, lastPlip: 0, counts: { splash: 0, plip: 0, glug: 0 } };
+
+function soundInit() {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (sound.ctx || !AC) return;
+  const ctx = new AC();
+  const comp = ctx.createDynamicsCompressor();
+  comp.threshold.value = -18; comp.ratio.value = 4;
+  const master = ctx.createGain();
+  master.gain.value = sound.on ? 0.6 : 0;
+  master.connect(comp).connect(ctx.destination);
+  // 흰 소음 2초짜리를 돌려 씁니다
+  const len = ctx.sampleRate * 2, buf = ctx.createBuffer(1, len, ctx.sampleRate), d = buf.getChannelData(0);
+  for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+  // 찰랑임: 소음을 띠통과 필터로 걸러 물이 움직이는 만큼 키웁니다
+  const src = ctx.createBufferSource();
+  src.buffer = buf; src.loop = true;
+  const filt = ctx.createBiquadFilter();
+  filt.type = 'bandpass'; filt.Q.value = 0.8; filt.frequency.value = 400;
+  const g = ctx.createGain();
+  g.gain.value = 0;
+  src.connect(filt).connect(g).connect(master);
+  src.start();
+  Object.assign(sound, { ctx, master, noiseBuf: buf, sloshGain: g, sloshFilt: filt });
+}
+function soundResume() {
+  soundInit();
+  if (sound.ctx && sound.ctx.state === 'suspended') sound.ctx.resume();
+}
+function setSound(on) {
+  sound.on = on;
+  if (sound.master) sound.master.gain.setTargetAtTime(on ? 0.6 : 0, sound.ctx.currentTime, 0.05);
+  const b = $('b-sound');
+  b.setAttribute('aria-pressed', String(on));
+  b.textContent = on ? '소리 켬' : '소리 끔';
+}
+// 첨벙: 소음을 높은 데서 낮은 데로 쓸어내리고, 아래에 둔탁한 울림을 겹칩니다
+function playSplash(k) {
+  if (!sound.ctx || !sound.on) return;
+  const ctx = sound.ctx, t = ctx.currentTime;
+  const src = ctx.createBufferSource();
+  src.buffer = sound.noiseBuf;
+  const bp = ctx.createBiquadFilter();
+  bp.type = 'bandpass'; bp.Q.value = 0.9;
+  bp.frequency.setValueAtTime(1500 + 1500 * k, t);
+  bp.frequency.exponentialRampToValueAtTime(320, t + 0.3 + 0.35 * k);
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(0.2 + 0.6 * k, t + 0.02);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + 0.45 + 0.45 * k);
+  src.connect(bp).connect(g).connect(sound.master);
+  src.start(t); src.stop(t + 1.2);
+  const o = ctx.createOscillator();
+  o.type = 'sine';
+  o.frequency.setValueAtTime(150, t);
+  o.frequency.exponentialRampToValueAtTime(55, t + 0.25);
+  const g2 = ctx.createGain();
+  g2.gain.setValueAtTime(0.0001, t);
+  g2.gain.exponentialRampToValueAtTime(0.08 + 0.3 * k, t + 0.015);
+  g2.gain.exponentialRampToValueAtTime(0.0001, t + 0.32);
+  o.connect(g2).connect(sound.master);
+  o.start(t); o.stop(t + 0.35);
+  sound.counts.splash++;
+}
+// 똑·톡: 물방울이 떨어지며 터지는 공기 방울 — 짧게 올라가는 음
+function playPlip(k) {
+  if (!sound.ctx || !sound.on) return;
+  const ctx = sound.ctx, t = ctx.currentTime;
+  const o = ctx.createOscillator();
+  o.type = 'sine';
+  const f0 = 500 + Math.random() * 500;
+  o.frequency.setValueAtTime(f0, t);
+  o.frequency.exponentialRampToValueAtTime(f0 * 2.4, t + 0.05);
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(0.03 + 0.08 * k, t + 0.006);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + 0.07);
+  o.connect(g).connect(sound.master);
+  o.start(t); o.stop(t + 0.08);
+  sound.counts.plip++;
+}
+// 꿀럭: 물속을 잡을 때 낮게 내려가는 음과 짧은 소음
+function playGlug() {
+  if (!sound.ctx || !sound.on) return;
+  const ctx = sound.ctx, t = ctx.currentTime;
+  const o = ctx.createOscillator();
+  o.type = 'sine';
+  o.frequency.setValueAtTime(170, t);
+  o.frequency.exponentialRampToValueAtTime(85, t + 0.14);
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(0.22, t + 0.01);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + 0.16);
+  o.connect(g).connect(sound.master);
+  o.start(t); o.stop(t + 0.18);
+  const src = ctx.createBufferSource();
+  src.buffer = sound.noiseBuf;
+  const lp = ctx.createBiquadFilter();
+  lp.type = 'lowpass'; lp.frequency.value = 700;
+  const g2 = ctx.createGain();
+  g2.gain.setValueAtTime(0.0001, t);
+  g2.gain.exponentialRampToValueAtTime(0.12, t + 0.01);
+  g2.gain.exponentialRampToValueAtTime(0.0001, t + 0.12);
+  src.connect(lp).connect(g2).connect(sound.master);
+  src.start(t); src.stop(t + 0.15);
+  sound.counts.glug++;
+}
+// 매 프레임: 찰랑임 세기, 첨벙·물방울 사건 감지 (날리는 입자 수가 갑자기 늘면 첨벙, 줄면 떨어지는 물방울)
+function soundUpdate(dt) {
+  if (!sound.ctx || !sound.on) return;
+  const st = gpu.stats, ctx = sound.ctx;
+  const target = paused ? 0 : clamp(st.meanSp / 1.2, 0, 1);
+  sound.agit += (target - sound.agit) * (1 - Math.exp(-dt * 6));
+  sound.sloshGain.gain.setTargetAtTime(Math.pow(sound.agit, 1.4) * 0.5, ctx.currentTime, 0.05);
+  sound.sloshFilt.frequency.setTargetAtTime(350 + sound.agit * 900, ctx.currentTime, 0.05);
+  const now = performance.now() / 1000;
+  const dS = st.spray - sound.prevSpray;
+  sound.prevSpray = st.spray;
+  if (paused) return;
+  if (dS > 40 && now - sound.lastSplash > 0.15) { playSplash(clamp((dS - 40) / 300, 0.15, 1)); sound.lastSplash = now; }
+  else if (dS < -6 && now - sound.lastPlip > 0.08 && Math.random() < 0.35) { playPlip(clamp(-dS / 30, 0.2, 1)); sound.lastPlip = now; }
+}
+$('b-sound').addEventListener('click', () => { soundResume(); setSound(!sound.on); });
+document.addEventListener('visibilitychange', () => { if (sound.ctx) { if (document.hidden) sound.ctx.suspend(); else if (sound.on) sound.ctx.resume(); } });
 
 /* ── 패널 ────────────────────────────────────────────────────────────────── */
 
-const $ = (id) => document.getElementById(id);
 const panel = $('panel'), collapseBtn = $('collapse');
 function setCollapsed(c) {
   panel.classList.toggle('collapsed', c);
@@ -1285,6 +1421,7 @@ addEventListener('keydown', (e) => {
   if (tag === 'INPUT' || tag === 'BUTTON' || e.metaKey || e.ctrlKey || e.altKey) return;
   if (e.code === 'Space') { e.preventDefault(); setPaused(!paused); }
   else if (e.key === 'r' || e.key === 'R') resetSim();
+  else if (e.key === 'm' || e.key === 'M') setSound(!sound.on);
 });
 
 const countEls = { held: $('c-held'), level: $('c-level'), spray: $('c-spray') };
@@ -1343,7 +1480,7 @@ initGPU().then(() => { buildGrid(true); requestAnimationFrame(frame); }).catch(s
 
 // 확인용 — 콘솔에서 상태를 볼 수 있게 열어 둡니다
 window.aquaVessel = {
-  settings, tune, grid, hand, resetSim, setPaused,
+  settings, tune, grid, hand, sound, resetSim, setPaused, playSplash, playPlip, playGlug,
   get gpu() { return gpu; }, get stats() { return gpu ? gpu.stats : null; }, get paused() { return paused; },
   // 월드 좌표 → 화면(CSS px)
   project(x, y) { const r = canvas.getBoundingClientRect(); return [r.left + (x / grid.aspect) * r.width, r.top + (1 - y) * r.height]; },

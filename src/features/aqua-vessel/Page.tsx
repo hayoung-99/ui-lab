@@ -21,7 +21,7 @@ const KEYWORDS: { group: string; items: Keyword[] }[] = [
   },
   {
     group: 'Interaction',
-    items: ['잡기 (누른 시간만큼)', '끌기 · 던지기', '좌우 젓기 → 넘실', 'Viscosity · Tension · Gravity', '조명 3종'],
+    items: ['잡기 (누른 시간만큼)', '끌기 · 던지기', '좌우 젓기 → 넘실', 'Viscosity · Tension · Gravity', '조명 3종', 'Web Audio 합성 소리'],
   },
   {
     group: 'Stack',
