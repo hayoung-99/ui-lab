@@ -179,10 +179,10 @@
       <fieldset>
         <legend class="label">소리 미리듣기</legend>
         <div class="sfx">
-          <button type="button" class="btn" data-sfx="slosh">찰랑임</button>
+          <button type="button" class="btn" data-sfx="slosh">찰방찰방</button>
           <button type="button" class="btn" data-sfx="splash">첨벙</button>
-          <button type="button" class="btn" data-sfx="plip">똑·톡</button>
-          <button type="button" class="btn" data-sfx="glug">꿀럭</button>
+          <button type="button" class="btn" data-sfx="plip">톡</button>
+          <button type="button" class="btn" data-sfx="glug">풍덩</button>
         </div>
       </fieldset>
 
@@ -1266,9 +1266,8 @@ function frame(now) {
 
 /* ── 소리 (Web Audio, 전부 합성 — 파일 없음) ────────────────────────────── */
 /*
- * 물소리는 거의 다 물속 공기 방울이 터지며 울리는 소리입니다. 방울 하나는 크기에 따라 높이가 정해지는
- * 짧은 사인파이고(작을수록 높고 짧음), 터지며 조금 올라갑니다. 그런 방울을 크기 분포대로 수십 개씩 겹쳐
- * 찰랑임·첨벙·똑·꿀럭을 만듭니다. 그 밑에 물 덩어리가 움직이는 낮은 웅웅거림과 짧은 물결 소음을 깝니다.
+ * 흰 소음을 필터로 쓸어 만든 조각들만 씁니다 — 물이 벽·수면을 치는 '찰방' 타격, 천천히 부풀었다 지는 너울,
+ * 짧은 물결 결, 낮은 웅웅거림. 이것을 물이 움직이는 만큼 리듬감 있게 겹쳐 찰방찰방·첨벙·톡·풍덩을 만듭니다.
  */
 
 const $ = (id) => document.getElementById(id);
@@ -1309,22 +1308,7 @@ function setSound(on) {
   b.textContent = on ? '소리 켬' : '소리 끔';
 }
 
-// 방울 하나: f0 Hz 로 울리며 rise 만큼 올라가고, 크기(낮은 음)일수록 오래 갑니다
-function bubble(t, f0, amp, rise = 0.5, tauMul = 1) {
-  const ctx = sound.ctx;
-  const tau = 0.055 * Math.pow(1000 / f0, 0.65) * tauMul;
-  const o = ctx.createOscillator();
-  o.type = 'sine';
-  o.frequency.setValueAtTime(f0, t);
-  o.frequency.linearRampToValueAtTime(f0 * (1 + rise), t + tau * 2.5);
-  const g = ctx.createGain();
-  g.gain.setValueAtTime(0.0001, t);
-  g.gain.linearRampToValueAtTime(amp, t + 0.0015);
-  g.gain.setTargetAtTime(0.0001, t + 0.0015, tau);
-  o.connect(g).connect(sound.master);
-  o.start(t); o.stop(t + tau * 7 + 0.02);
-}
-// 짧은 물결 소음: 물이 갈라지거나 겹칠 때의 쏴 하는 결
+// 소음 한 조각: 띠통과·저역 필터를 거친 흰 소음이 f0 → f1 로 쓸리며 atk 만큼 부풀고 dur 안에 사그라집니다
 function noiseBurst(t, dur, f0, f1, q, amp, type = 'bandpass', atk = Math.min(0.008, dur * 0.2)) {
   const ctx = sound.ctx;
   const src = ctx.createBufferSource();
@@ -1340,60 +1324,56 @@ function noiseBurst(t, dur, f0, f1, q, amp, type = 'bandpass', atk = Math.min(0.
   src.connect(filt).connect(g).connect(sound.master);
   src.start(t, Math.random() * 1.5); src.stop(t + dur + 0.02);
 }
+// 찰방 한 번: 물이 벽이나 수면을 치는 짧은 타격. 위에서 아래로 쓸리는 소음에 낮은 쿵을 겹칩니다
+function slap(t, k) {
+  const dur = 0.07 + 0.12 * k + Math.random() * 0.05;
+  noiseBurst(t, dur, logRand(450, 950) * (1 + 0.4 * k), logRand(220, 420), 1.0, 0.08 + 0.22 * k, 'bandpass', 0.004);
+  noiseBurst(t + 0.004, 0.09 + 0.1 * k, 160, 70, 0.7, 0.06 + 0.18 * k, 'lowpass', 0.006);
+}
 
-// 첨벙: 부딪히는 소음 → 한꺼번에 터지는 방울 수십 개 → 뒤이어 큰 방울 몇 개가 꿀럭이며 잠깁니다
+// 첨벙: 들어가는 쏴 → 찰방 여러 번이 어긋나게 → 낮은 울림이 가라앉습니다
 function playSplash(k) {
   if (!sound.ctx || !sound.on) return;
   const t = sound.ctx.currentTime;
-  noiseBurst(t, 0.12 + 0.3 * k, 1600, 300, 0.7, 0.2 + 0.4 * k, 'lowpass');
-  noiseBurst(t + 0.02, 0.25 + 0.3 * k, 350, 900, 0.9, 0.12 + 0.2 * k, 'bandpass', 0.04);
-  bubble(t, 95, 0.12 + 0.25 * k, -0.35, 2.2);
-  const n = Math.round(14 + 50 * k);
-  for (let i = 0; i < n; i++) {
-    const dt = Math.pow(Math.random(), 1.4) * (0.2 + 0.45 * k);
-    const f = logRand(160 + 200 * (1 - k), 1600);
-    bubble(t + dt, f, (0.02 + 0.06 * Math.random()) * (0.6 + 0.8 * k), 0.3 + Math.random() * 0.6);
-  }
-  const m = 2 + Math.round(4 * k);
-  for (let i = 0; i < m; i++) bubble(t + 0.12 + Math.random() * (0.25 + 0.4 * k), logRand(130, 330), 0.07 + 0.1 * k, 0.15, 1.6);
+  noiseBurst(t, 0.14 + 0.3 * k, 1800, 260, 0.7, 0.22 + 0.4 * k, 'lowpass');
+  noiseBurst(t, 0.1, 110, 60, 0.8, 0.2 + 0.3 * k, 'lowpass', 0.008);
+  const n = 3 + Math.round(5 * k);
+  for (let i = 0; i < n; i++) slap(t + 0.03 + Math.pow(Math.random(), 1.3) * (0.25 + 0.5 * k), (0.3 + Math.random() * 0.7) * (0.5 + 0.5 * k));
+  noiseBurst(t + 0.08, 0.5 + 0.5 * k, 420, 180, 0.9, 0.1 + 0.2 * k, 'bandpass', 0.08);
   sound.counts.splash++;
 }
-// 똑·톡: 방울 하나가 터지며 올라가는 음, 가끔 뒤에 작은 방울 하나 더
+// 톡: 작은 물방울이 수면을 치는 가벼운 찰방
 function playPlip(k) {
   if (!sound.ctx || !sound.on) return;
   const t = sound.ctx.currentTime;
-  const f = logRand(380, 1300);
-  noiseBurst(t, 0.02, 1500, 3000, 0.7, 0.02 + 0.03 * k, 'highpass');
-  bubble(t + 0.003, f, 0.04 + 0.1 * k, 0.7 + Math.random() * 0.4);
-  if (Math.random() < 0.45) bubble(t + 0.03 + Math.random() * 0.05, f * (0.5 + Math.random() * 0.3), 0.03 + 0.05 * k, 0.6);
+  noiseBurst(t, 0.035 + 0.03 * k, logRand(900, 1600), logRand(350, 600), 1.1, 0.04 + 0.08 * k, 'bandpass', 0.003);
+  noiseBurst(t + 0.003, 0.05, 220, 90, 0.7, 0.03 + 0.05 * k, 'lowpass', 0.004);
   sound.counts.plip++;
 }
-// 꿀럭: 큰 방울이 차례로 잠기며 내려가는 소리
+// 풍덩: 손이 물속에 들어가며 물이 갈라지는 소리. 낮게 쓸리는 소음과 찰방 두어 번
 function playGlug() {
   if (!sound.ctx || !sound.on) return;
   const t = sound.ctx.currentTime;
-  noiseBurst(t, 0.22, 700, 250, 0.6, 0.1, 'lowpass');
-  const fs = [300, 230, 180, 140];
-  fs.forEach((f, i) => bubble(t + i * 0.065 + Math.random() * 0.015, f * (0.9 + Math.random() * 0.2), 0.16 - i * 0.02, 0.25, 1.4));
-  for (let i = 0; i < 6; i++) bubble(t + Math.random() * 0.25, logRand(500, 1600), 0.03, 0.6);
+  noiseBurst(t, 0.28, 900, 180, 0.8, 0.16, 'lowpass', 0.01);
+  noiseBurst(t, 0.12, 130, 60, 0.8, 0.16, 'lowpass', 0.008);
+  slap(t + 0.05, 0.5);
+  slap(t + 0.15 + Math.random() * 0.06, 0.3);
   sound.counts.glug++;
 }
-// 찰랑임: 욕조에서 몸을 움직일 때 같은 물 움직임. 물이 쓸리는 중저음 너울(0.3~0.8초)이 주를 이루고,
-// 그 위에 짧은 물결 결, 가끔 작은 방울과 꿀럭이는 큰 방울이 섞입니다. 낮은 웅웅거림을 밑에 깝니다
+// 찰방찰방: 물이 움직이는 만큼 찰방 타격을 리듬감 있게 뿌리고, 그 사이를 중저음 너울과 물결 결로 잇습니다.
+// 밑에는 물 덩어리가 통째로 움직이는 낮은 웅웅거림을 깝니다
 function sloshTick(agit, dt, t) {
   const spawn = (rate, fn) => { let n = rate * dt; while (n > 0) { if (Math.random() < n) fn(); n -= 1; } };
-  // 너울: 천천히 부풀었다 지는 소음, 높이가 오르거나 내립니다
-  spawn(2 + agit * 5, () => {
+  // 찰방: 세게 움직일수록 잦고 세집니다
+  spawn(1.5 + agit * 7, () => slap(t + Math.random() * dt, (0.2 + Math.random() * 0.5) * (0.3 + agit)));
+  // 너울: 천천히 부풀었다 지는 소음
+  spawn(1.5 + agit * 4, () => {
     const dur = 0.3 + Math.random() * 0.5, up = Math.random() < 0.5;
     const fa = logRand(220, 520), fb = logRand(500, 1300);
-    noiseBurst(t + Math.random() * dt, dur, up ? fa : fb, up ? fb : fa, 0.9, (0.06 + 0.2 * Math.random()) * (0.3 + agit), 'bandpass', dur * 0.35);
+    noiseBurst(t + Math.random() * dt, dur, up ? fa : fb, up ? fb : fa, 0.9, (0.05 + 0.16 * Math.random()) * (0.3 + agit), 'bandpass', dur * 0.35);
   });
   // 물결 결: 짧고 거친 쏴
   spawn(agit * 8, () => noiseBurst(t + Math.random() * dt, 0.06 + Math.random() * 0.12, logRand(400, 1000), logRand(500, 1600), 1.0, 0.03 + 0.07 * agit));
-  // 작은 방울: 드물게, 낮은 쪽으로
-  spawn(agit * 14, () => bubble(t + Math.random() * dt, logRand(230, 1000), (0.012 + 0.04 * Math.random()) * (0.4 + agit), 0.3 + Math.random() * 0.4));
-  // 꿀럭이는 큰 방울
-  spawn(agit * agit * 5, () => bubble(t + Math.random() * dt, logRand(110, 280), 0.05 + 0.07 * agit, 0.2, 1.6));
 }
 function soundUpdate(dt) {
   if (!sound.ctx || !sound.on) return;
@@ -1412,7 +1392,7 @@ function soundUpdate(dt) {
 $('b-sound').addEventListener('click', () => { soundResume(); setSound(!sound.on); });
 document.addEventListener('visibilitychange', () => { if (sound.ctx) { if (document.hidden) sound.ctx.suspend(); else if (sound.on) sound.ctx.resume(); } });
 
-// 미리듣기: 찰랑임은 연속음이라 1.8초 동안 세게 흔들었다 잦아드는 모양으로 미리 뿌려 둡니다
+// 미리듣기: 찰방찰방은 연속음이라 1.8초 동안 세게 흔들었다 잦아드는 모양으로 미리 뿌려 둡니다
 function playSloshDemo() {
   if (!sound.ctx || !sound.on) return;
   const ctx = sound.ctx, t0 = ctx.currentTime;
