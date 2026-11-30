@@ -1265,32 +1265,37 @@ function frame(now) {
 }
 
 /* ── 소리 (Web Audio, 전부 합성 — 파일 없음) ────────────────────────────── */
+/*
+ * 물소리는 거의 다 물속 공기 방울이 터지며 울리는 소리입니다. 방울 하나는 크기에 따라 높이가 정해지는
+ * 짧은 사인파이고(작을수록 높고 짧음), 터지며 조금 올라갑니다. 그런 방울을 크기 분포대로 수십 개씩 겹쳐
+ * 찰랑임·첨벙·똑·꿀럭을 만듭니다. 그 밑에 물 덩어리가 움직이는 낮은 웅웅거림과 짧은 물결 소음을 깝니다.
+ */
 
 const $ = (id) => document.getElementById(id);
-const sound = { on: true, ctx: null, master: null, noiseBuf: null, sloshGain: null, sloshFilt: null, agit: 0, prevSpray: 0, lastSplash: 0, lastPlip: 0, counts: { splash: 0, plip: 0, glug: 0 } };
+const sound = { on: true, ctx: null, master: null, noiseBuf: null, rumbleGain: null, agit: 0, prevSpray: 0, lastSplash: 0, lastPlip: 0, counts: { splash: 0, plip: 0, glug: 0 } };
+const logRand = (a, b) => a * Math.pow(b / a, Math.random());
 
 function soundInit() {
   const AC = window.AudioContext || window.webkitAudioContext;
   if (sound.ctx || !AC) return;
   const ctx = new AC();
   const comp = ctx.createDynamicsCompressor();
-  comp.threshold.value = -18; comp.ratio.value = 4;
+  comp.threshold.value = -16; comp.ratio.value = 3; comp.attack.value = 0.004; comp.release.value = 0.15;
   const master = ctx.createGain();
-  master.gain.value = sound.on ? 0.6 : 0;
+  master.gain.value = sound.on ? 0.7 : 0;
   master.connect(comp).connect(ctx.destination);
-  // 흰 소음 2초짜리를 돌려 씁니다
   const len = ctx.sampleRate * 2, buf = ctx.createBuffer(1, len, ctx.sampleRate), d = buf.getChannelData(0);
   for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
-  // 찰랑임: 소음을 띠통과 필터로 걸러 물이 움직이는 만큼 키웁니다
+  // 웅웅거림: 물 덩어리가 통째로 움직일 때 나는 낮은 소리
   const src = ctx.createBufferSource();
   src.buffer = buf; src.loop = true;
-  const filt = ctx.createBiquadFilter();
-  filt.type = 'bandpass'; filt.Q.value = 0.8; filt.frequency.value = 400;
+  const lp = ctx.createBiquadFilter();
+  lp.type = 'lowpass'; lp.frequency.value = 180; lp.Q.value = 0.5;
   const g = ctx.createGain();
   g.gain.value = 0;
-  src.connect(filt).connect(g).connect(master);
+  src.connect(lp).connect(g).connect(master);
   src.start();
-  Object.assign(sound, { ctx, master, noiseBuf: buf, sloshGain: g, sloshFilt: filt });
+  Object.assign(sound, { ctx, master, noiseBuf: buf, rumbleGain: g });
 }
 function soundResume() {
   soundInit();
@@ -1298,90 +1303,95 @@ function soundResume() {
 }
 function setSound(on) {
   sound.on = on;
-  if (sound.master) sound.master.gain.setTargetAtTime(on ? 0.6 : 0, sound.ctx.currentTime, 0.05);
+  if (sound.master) sound.master.gain.setTargetAtTime(on ? 0.7 : 0, sound.ctx.currentTime, 0.05);
   const b = $('b-sound');
   b.setAttribute('aria-pressed', String(on));
   b.textContent = on ? '소리 켬' : '소리 끔';
 }
-// 첨벙: 소음을 높은 데서 낮은 데로 쓸어내리고, 아래에 둔탁한 울림을 겹칩니다
+
+// 방울 하나: f0 Hz 로 울리며 rise 만큼 올라가고, 크기(낮은 음)일수록 오래 갑니다
+function bubble(t, f0, amp, rise = 0.5, tauMul = 1) {
+  const ctx = sound.ctx;
+  const tau = 0.055 * Math.pow(1000 / f0, 0.65) * tauMul;
+  const o = ctx.createOscillator();
+  o.type = 'sine';
+  o.frequency.setValueAtTime(f0, t);
+  o.frequency.linearRampToValueAtTime(f0 * (1 + rise), t + tau * 2.5);
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.linearRampToValueAtTime(amp, t + 0.0015);
+  g.gain.setTargetAtTime(0.0001, t + 0.0015, tau);
+  o.connect(g).connect(sound.master);
+  o.start(t); o.stop(t + tau * 7 + 0.02);
+}
+// 짧은 물결 소음: 물이 갈라지거나 겹칠 때의 쏴 하는 결
+function noiseBurst(t, dur, f0, f1, q, amp, type = 'bandpass') {
+  const ctx = sound.ctx;
+  const src = ctx.createBufferSource();
+  src.buffer = sound.noiseBuf;
+  const filt = ctx.createBiquadFilter();
+  filt.type = type; filt.Q.value = q;
+  filt.frequency.setValueAtTime(f0, t);
+  filt.frequency.exponentialRampToValueAtTime(f1, t + dur);
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(amp, t + Math.min(0.008, dur * 0.2));
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  src.connect(filt).connect(g).connect(sound.master);
+  src.start(t, Math.random() * 1.5); src.stop(t + dur + 0.02);
+}
+
+// 첨벙: 부딪히는 소음 → 한꺼번에 터지는 방울 수십 개 → 뒤이어 큰 방울 몇 개가 꿀럭이며 잠깁니다
 function playSplash(k) {
   if (!sound.ctx || !sound.on) return;
-  const ctx = sound.ctx, t = ctx.currentTime;
-  const src = ctx.createBufferSource();
-  src.buffer = sound.noiseBuf;
-  const bp = ctx.createBiquadFilter();
-  bp.type = 'bandpass'; bp.Q.value = 0.9;
-  bp.frequency.setValueAtTime(1500 + 1500 * k, t);
-  bp.frequency.exponentialRampToValueAtTime(320, t + 0.3 + 0.35 * k);
-  const g = ctx.createGain();
-  g.gain.setValueAtTime(0.0001, t);
-  g.gain.exponentialRampToValueAtTime(0.2 + 0.6 * k, t + 0.02);
-  g.gain.exponentialRampToValueAtTime(0.0001, t + 0.45 + 0.45 * k);
-  src.connect(bp).connect(g).connect(sound.master);
-  src.start(t); src.stop(t + 1.2);
-  const o = ctx.createOscillator();
-  o.type = 'sine';
-  o.frequency.setValueAtTime(150, t);
-  o.frequency.exponentialRampToValueAtTime(55, t + 0.25);
-  const g2 = ctx.createGain();
-  g2.gain.setValueAtTime(0.0001, t);
-  g2.gain.exponentialRampToValueAtTime(0.08 + 0.3 * k, t + 0.015);
-  g2.gain.exponentialRampToValueAtTime(0.0001, t + 0.32);
-  o.connect(g2).connect(sound.master);
-  o.start(t); o.stop(t + 0.35);
+  const t = sound.ctx.currentTime;
+  noiseBurst(t, 0.1 + 0.25 * k, 2200, 350, 0.7, 0.18 + 0.35 * k, 'lowpass');
+  noiseBurst(t + 0.01, 0.06 + 0.1 * k, 900, 2600, 1.0, 0.1 + 0.2 * k);
+  bubble(t, 95, 0.12 + 0.25 * k, -0.35, 2.2);
+  const n = Math.round(18 + 80 * k);
+  for (let i = 0; i < n; i++) {
+    const dt = Math.pow(Math.random(), 1.4) * (0.2 + 0.45 * k);
+    const f = logRand(170 + 250 * (1 - k), 2600);
+    bubble(t + dt, f, (0.025 + 0.07 * Math.random()) * (0.6 + 0.8 * k), 0.3 + Math.random() * 0.7);
+  }
+  const m = 2 + Math.round(4 * k);
+  for (let i = 0; i < m; i++) bubble(t + 0.12 + Math.random() * (0.25 + 0.4 * k), logRand(130, 330), 0.07 + 0.1 * k, 0.15, 1.6);
   sound.counts.splash++;
 }
-// 똑·톡: 물방울이 떨어지며 터지는 공기 방울 — 짧게 올라가는 음
+// 똑·톡: 방울 하나가 터지며 올라가는 음, 가끔 뒤에 작은 방울 하나 더
 function playPlip(k) {
   if (!sound.ctx || !sound.on) return;
-  const ctx = sound.ctx, t = ctx.currentTime;
-  const o = ctx.createOscillator();
-  o.type = 'sine';
-  const f0 = 500 + Math.random() * 500;
-  o.frequency.setValueAtTime(f0, t);
-  o.frequency.exponentialRampToValueAtTime(f0 * 2.4, t + 0.05);
-  const g = ctx.createGain();
-  g.gain.setValueAtTime(0.0001, t);
-  g.gain.exponentialRampToValueAtTime(0.03 + 0.08 * k, t + 0.006);
-  g.gain.exponentialRampToValueAtTime(0.0001, t + 0.07);
-  o.connect(g).connect(sound.master);
-  o.start(t); o.stop(t + 0.08);
+  const t = sound.ctx.currentTime;
+  const f = logRand(650, 2300);
+  noiseBurst(t, 0.012, 3000, 6000, 0.7, 0.03 + 0.04 * k, 'highpass');
+  bubble(t + 0.003, f, 0.05 + 0.12 * k, 0.9 + Math.random() * 0.5);
+  if (Math.random() < 0.45) bubble(t + 0.03 + Math.random() * 0.05, f * (0.5 + Math.random() * 0.3), 0.03 + 0.05 * k, 0.6);
   sound.counts.plip++;
 }
-// 꿀럭: 물속을 잡을 때 낮게 내려가는 음과 짧은 소음
+// 꿀럭: 큰 방울이 차례로 잠기며 내려가는 소리
 function playGlug() {
   if (!sound.ctx || !sound.on) return;
-  const ctx = sound.ctx, t = ctx.currentTime;
-  const o = ctx.createOscillator();
-  o.type = 'sine';
-  o.frequency.setValueAtTime(170, t);
-  o.frequency.exponentialRampToValueAtTime(85, t + 0.14);
-  const g = ctx.createGain();
-  g.gain.setValueAtTime(0.0001, t);
-  g.gain.exponentialRampToValueAtTime(0.22, t + 0.01);
-  g.gain.exponentialRampToValueAtTime(0.0001, t + 0.16);
-  o.connect(g).connect(sound.master);
-  o.start(t); o.stop(t + 0.18);
-  const src = ctx.createBufferSource();
-  src.buffer = sound.noiseBuf;
-  const lp = ctx.createBiquadFilter();
-  lp.type = 'lowpass'; lp.frequency.value = 700;
-  const g2 = ctx.createGain();
-  g2.gain.setValueAtTime(0.0001, t);
-  g2.gain.exponentialRampToValueAtTime(0.12, t + 0.01);
-  g2.gain.exponentialRampToValueAtTime(0.0001, t + 0.12);
-  src.connect(lp).connect(g2).connect(sound.master);
-  src.start(t); src.stop(t + 0.15);
+  const t = sound.ctx.currentTime;
+  noiseBurst(t, 0.22, 700, 250, 0.6, 0.1, 'lowpass');
+  const fs = [300, 230, 180, 140];
+  fs.forEach((f, i) => bubble(t + i * 0.065 + Math.random() * 0.015, f * (0.9 + Math.random() * 0.2), 0.16 - i * 0.02, 0.25, 1.4));
+  for (let i = 0; i < 6; i++) bubble(t + Math.random() * 0.25, logRand(500, 1600), 0.03, 0.6);
   sound.counts.glug++;
 }
-// 매 프레임: 찰랑임 세기, 첨벙·물방울 사건 감지 (날리는 입자 수가 갑자기 늘면 첨벙, 줄면 떨어지는 물방울)
+// 찰랑임: 물이 움직이는 만큼 작은 방울과 짧은 물결 소음을 무작위로 뿌리고, 낮은 웅웅거림을 깝니다
+function sloshTick(agit, dt, t) {
+  const spawn = (rate, fn) => { let n = rate * dt; while (n > 0) { if (Math.random() < n) fn(); n -= 1; } };
+  spawn(agit * 50, () => bubble(t + Math.random() * dt, logRand(260 + 400 * (1 - agit), 2400), (0.015 + 0.05 * Math.random()) * (0.4 + agit), 0.35 + Math.random() * 0.5));
+  spawn(agit * 10, () => noiseBurst(t + Math.random() * dt, 0.05 + Math.random() * 0.1, logRand(500, 1400), logRand(600, 2000), 1.1, 0.03 + 0.08 * agit));
+  spawn(agit * agit * 3, () => bubble(t + Math.random() * dt, logRand(140, 320), 0.05 + 0.06 * agit, 0.2, 1.5));
+}
 function soundUpdate(dt) {
   if (!sound.ctx || !sound.on) return;
   const st = gpu.stats, ctx = sound.ctx;
   const target = paused ? 0 : clamp(st.meanSp / 1.2, 0, 1);
   sound.agit += (target - sound.agit) * (1 - Math.exp(-dt * 6));
-  sound.sloshGain.gain.setTargetAtTime(Math.pow(sound.agit, 1.4) * 0.5, ctx.currentTime, 0.05);
-  sound.sloshFilt.frequency.setTargetAtTime(350 + sound.agit * 900, ctx.currentTime, 0.05);
+  sound.rumbleGain.gain.setTargetAtTime(Math.pow(sound.agit, 1.6) * 0.4, ctx.currentTime, 0.06);
+  if (sound.agit > 0.03 && !paused) sloshTick(sound.agit, dt, ctx.currentTime);
   const now = performance.now() / 1000;
   const dS = st.spray - sound.prevSpray;
   sound.prevSpray = st.spray;
@@ -1390,28 +1400,31 @@ function soundUpdate(dt) {
   else if (dS < -6 && now - sound.lastPlip > 0.08 && Math.random() < 0.35) { playPlip(clamp(-dS / 30, 0.2, 1)); sound.lastPlip = now; }
 }
 $('b-sound').addEventListener('click', () => { soundResume(); setSound(!sound.on); });
-// 미리듣기: 찰랑임은 연속음이라 1.5초 동안 커졌다 잦아드는 모양으로 들려줍니다
+document.addEventListener('visibilitychange', () => { if (sound.ctx) { if (document.hidden) sound.ctx.suspend(); else if (sound.on) sound.ctx.resume(); } });
+
+// 미리듣기: 찰랑임은 연속음이라 1.8초 동안 세게 흔들었다 잦아드는 모양으로 미리 뿌려 둡니다
 function playSloshDemo() {
   if (!sound.ctx || !sound.on) return;
-  const ctx = sound.ctx, t = ctx.currentTime;
+  const ctx = sound.ctx, t0 = ctx.currentTime;
   const src = ctx.createBufferSource();
   src.buffer = sound.noiseBuf; src.loop = true;
-  const bp = ctx.createBiquadFilter();
-  bp.type = 'bandpass'; bp.Q.value = 0.8;
-  bp.frequency.setValueAtTime(400, t);
-  bp.frequency.linearRampToValueAtTime(1150, t + 0.5);
-  bp.frequency.linearRampToValueAtTime(400, t + 1.5);
+  const lp = ctx.createBiquadFilter();
+  lp.type = 'lowpass'; lp.frequency.value = 180;
   const g = ctx.createGain();
-  g.gain.setValueAtTime(0.0001, t);
-  g.gain.exponentialRampToValueAtTime(0.45, t + 0.4);
-  g.gain.exponentialRampToValueAtTime(0.0001, t + 1.6);
-  src.connect(bp).connect(g).connect(sound.master);
-  src.start(t); src.stop(t + 1.7);
+  g.gain.setValueAtTime(0.0001, t0);
+  g.gain.exponentialRampToValueAtTime(0.35, t0 + 0.4);
+  g.gain.exponentialRampToValueAtTime(0.0001, t0 + 1.9);
+  src.connect(lp).connect(g).connect(sound.master);
+  src.start(t0); src.stop(t0 + 2.0);
+  for (let t = 0; t < 1.9; t += 1 / 60) {
+    const agit = t < 0.4 ? t / 0.4 : Math.max(0, 1 - (t - 0.4) / 1.5);
+    sloshTick(agit, 1 / 60, t0 + t);
+  }
 }
 const SFX = {
   slosh: playSloshDemo,
   splash: () => playSplash(0.7),
-  plip: () => { playPlip(0.8); setTimeout(() => playPlip(0.5), 140); setTimeout(() => playPlip(0.3), 330); },
+  plip: () => { playPlip(0.8); setTimeout(() => playPlip(0.5), 160); setTimeout(() => playPlip(0.3), 390); },
   glug: playGlug,
 };
 document.querySelectorAll('[data-sfx]').forEach((b) => b.addEventListener('click', () => {
@@ -1419,7 +1432,6 @@ document.querySelectorAll('[data-sfx]').forEach((b) => b.addEventListener('click
   if (!sound.on) setSound(true);
   SFX[b.dataset.sfx]();
 }));
-document.addEventListener('visibilitychange', () => { if (sound.ctx) { if (document.hidden) sound.ctx.suspend(); else if (sound.on) sound.ctx.resume(); } });
 
 /* ── 패널 ────────────────────────────────────────────────────────────────── */
 
